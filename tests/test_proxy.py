@@ -149,6 +149,26 @@ def test_retain_body_is_redacted_before_upstream(stack):
 	assert forwarded["async"] is True
 
 
+def test_ntfy_topic_url_never_reaches_upstream_unchanged(stack):
+	base, _ = stack
+	for topic in ("ab", "x", "ab" * 8):
+		url = "https://ntfy." + "example.org/" + topic
+		body = {"items": [{"content": f"alert at {url} now", "document_id": "session-3"}]}
+		status, _ = call(f"{base}/v1/default/banks/alpha/memories", "POST", A_KEY, body)
+		assert status == 200
+		sent = FakeHindsight.seen[-1][3].decode()
+		assert url not in sent and "https://ntfy.example.org/[REDACTED:ntfy-topic]" in sent
+
+
+def test_checksums_and_container_digests_reach_upstream_intact(stack):
+	base, _ = stack
+	digest = "ab12" * 16
+	text = f"image app@sha256:{digest}\nsha256: {digest}\nchecksum={digest}"
+	body = {"items": [{"content": text, "document_id": "session-4"}]}
+	assert call(f"{base}/v1/default/banks/alpha/memories", "POST", A_KEY, body)[0] == 200
+	assert json.loads(FakeHindsight.seen[-1][3])["items"][0]["content"] == text
+
+
 # No rule redacts this (no shape, no name), but the residual scan flags it as high entropy.
 UNSHAPED = "Qm9x7LzT2vKp4WnR8yHc3JdF6sGa1XeB"
 

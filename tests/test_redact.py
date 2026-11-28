@@ -501,11 +501,17 @@ AWS_SECRET = "aB1/" * 10
 	[
 		(f"token {CLICKUP} end", "clickup-token", CLICKUP),
 		(f'{{"t": "{SEGMENT}"}}', "jwt", SEGMENT),
-		(f"digest: {HEX64}\n", "hex-secret", HEX64),
+		(f"API_TOKEN={HEX64}\n", "hex-secret", HEX64),
+		(f"client_secret: {HEX64}", "hex-secret", HEX64),
+		(f'{{"password": "{HEX64}"}}', "hex-secret", HEX64),
+		(f"the api key is {HEX64} ok", "hex-secret", HEX64),
+		(f'\\"token\\": \\"{HEX64}\\"', "hex-secret", HEX64),
 		(f"aws_secret_access_key = {AWS_SECRET}", "aws-secret-key", AWS_SECRET),
 		(f'"SecretAccessKey": "{AWS_SECRET}"', "aws-secret-key", AWS_SECRET),
 		("see https://ntfy." + "example.org/" + "ab" * 8, "ntfy-topic", "ab" * 8),
 		("http://my-ntfy-box:8080/" + "ab" * 8 + "?x=1", "ntfy-topic", "ab" * 8),
+		("https://ntfy.sh/ab", "ntfy-topic", "/ab"),
+		("https://ntfy.sh/x", "ntfy-topic", "/x"),
 	],
 )
 def test_sec4_shapes_are_redacted(text, kind, secret):
@@ -522,6 +528,13 @@ def test_sec4_ntfy_keeps_the_host():
 @pytest.mark.parametrize(
 	"text",
 	[
+		f"sha256: {HEX64}",
+		f"sha256sum {HEX64}  release.tar.gz",
+		f"checksum={HEX64}",
+		f"digest: {HEX64}",
+		f"image: registry.example.org/app@sha256:{HEX64}",
+		f'{{"digest": "sha256:{HEX64}"}}',
+		f"{HEX64}  build/output.bin",
 		"commit " + "ab12" * 10 + " fixed it",  # a git SHA is 40 hex
 		"x" + HEX64,  # glued to other characters
 		HEX64 + "0",  # 65 hex
@@ -536,6 +549,11 @@ def test_sec4_ntfy_keeps_the_host():
 )
 def test_sec4_leaves_lookalikes_alone(text):
 	assert redact_text(text)[0] == text
+
+
+def test_sec4_short_ntfy_topic_is_redacted_but_reserved_routes_stay():
+	assert redact_text("https://ntfy.sh/ab")[0] == "https://ntfy.sh/[REDACTED:ntfy-topic]"
+	assert redact_text("https://ntfy.sh/v1/health")[0] == "https://ntfy.sh/v1/health"
 
 
 def test_sec4_hashed_document_id_survives():

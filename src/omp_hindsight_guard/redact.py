@@ -147,9 +147,13 @@ def _notion_secret(_m, value):
 	return _has_digit(value) and any(c.isupper() for c in value)
 
 
-def _hex_secret(_m, value):
-	# A bare 64-hex run is a SHA-256 or a 256-bit key; one without both a digit and a letter is not hex data.
-	return _has_digit(value) and any(c.isalpha() for c in value)
+def _hex_secret(m, value):
+	# A 64-hex run is a SHA-256 checksum as often as a 256-bit key: only a name that says secret (or api) beside it
+	# makes it one. `sha256: <hex>`, `checksum=<hex>` and `image@sha256:<hex>` are left alone.
+	name = m.group("name")
+	parts = [p.lower() for p in re.split(r"[_.\-]+", _CAMEL.sub("_", name)) if p]
+	named = _secret_name(name) or "api" in parts
+	return named and _has_digit(value) and any(c.isalpha() for c in value)
 
 
 _NTFY_RESERVED = {"docs", "static", "app", "settings", "v1", "install", "publish", "subscribe", "config"}
@@ -287,10 +291,14 @@ _TOKEN_RULES: list[Rule] = [
 	# A single base64url segment that starts like a JWT header or payload (a truncated or split token).
 	("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{40,}"), None),
 	("clickup-token", re.compile(r"(?<![A-Za-z0-9_])pk_\d+_[A-Za-z0-9]{20,}"), None),
-	# Exactly 64 hex characters standing alone (git SHAs are 40, shorter hashes are left alone).
+	# Exactly 64 hex characters (git SHAs are 40, shorter hashes are left alone) beside a key, token, secret,
+	# password or api name, as an assignment or in prose ("the token is <hex>").
 	(
 		"hex-secret",
-		re.compile(r"(?<![A-Za-z0-9_\-])[0-9A-Fa-f]{64}(?![A-Za-z0-9_\-])"),
+		re.compile(
+			r"(?<![A-Za-z0-9_.\-])(?P<name>[A-Za-z_][A-Za-z0-9_.\-]{0,80})(?:[\\\"']{0,3}[ \t]{0,8}[:=][ \t]{0,8}"
+			r"|[ \t]{1,8}(?:is[ \t]{1,8})?)[\\\"']{0,3}(?P<val>[0-9A-Fa-f]{64})(?![A-Za-z0-9_\-])"
+		),
 		_hex_secret,
 	),
 	# AWS secret access keys have no shape of their own: only the name beside a 40-character value gives them away.
@@ -307,7 +315,7 @@ _TOKEN_RULES: list[Rule] = [
 		"ntfy-topic",
 		re.compile(
 			r"(?i)(?<![A-Za-z0-9])https?://[A-Za-z0-9.\-]{0,100}ntfy[A-Za-z0-9.\-]{0,100}(?::\d{1,5})?/"
-			r"(?P<val>[A-Za-z0-9_\-]{3,64})(?![A-Za-z0-9_\-])"
+			r"(?P<val>[A-Za-z0-9_\-]{1,64})(?![A-Za-z0-9_\-])"
 		),
 		_ntfy_topic,
 	),
