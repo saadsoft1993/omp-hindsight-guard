@@ -210,12 +210,29 @@ def _jwt_segment(_m, value):
 
 
 def _hex_secret(m, value):
-	# A 64-hex run is a SHA-256 checksum as often as a 256-bit key: only a name that says secret (or api) beside it
-	# makes it one. `sha256: <hex>`, `checksum=<hex>` and `image@sha256:<hex>` are left alone.
+	# A 64-hex run with a name that says secret (or api) beside it is a key, even when a digest word is near too.
 	name = m.group("name")
 	parts = [p.lower() for p in re.split(r"[_.\-]+", _CAMEL.sub("_", name)) if p]
 	named = _secret_name(name) or "api" in parts
 	return named and _has_digit(value) and any(c.isalpha() for c in value)
+
+
+# A 64-hex run is a checksum when something says so: `sha256:`/`sha256=`/`@sha256:`, `digest`, `checksum`, or the
+# `sha256sum` output form `<hex>  <file>` (two spaces, or a space and `*` for binary mode). Anything else is
+# treated as a 256-bit key: a key and a digest look the same, so an unlabelled run is redacted.
+_HEX_LABEL = re.compile(r"(?i)(?:sha-?256(?:sum)?|digest|checksums?)[\\\"' \t:=@]{0,8}\Z")
+_SUM_LINE_AFTER = re.compile(r"(?: {2}| \*)\S")
+
+
+def _hex_unlabelled(m, value):
+	if not (_has_digit(value) and any(c.isalpha() for c in value)):
+		return False
+	before = m.string[max(0, m.start("val") - 40) : m.start("val")]
+	if _HEX_LABEL.search(before):
+		return False
+	line_start = m.string.rfind("\n", 0, m.start("val")) + 1
+	at_line_start = not m.string[line_start : m.start("val")].strip(" \t")
+	return not (at_line_start and _SUM_LINE_AFTER.match(m.string, m.end("val")))
 
 
 _NTFY_RESERVED = {"docs", "static", "app", "settings", "v1", "install", "publish", "subscribe", "config"}
@@ -394,7 +411,8 @@ _TOKEN_RULES: list[Rule] = [
 	("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{40,}"), _jwt_segment),
 	("clickup-token", re.compile(r"(?<![A-Za-z0-9_])pk_\d+_[A-Za-z0-9]{20,}"), None),
 	# Exactly 64 hex characters (git SHAs are 40, shorter hashes are left alone) beside a key, token, secret,
-	# password or api name, as an assignment or in prose ("the token is <hex>").
+	# password or api name, as an assignment or in prose ("the token is <hex>"): redacted even when a digest word
+	# is nearby. The rule after this one catches every unlabelled 64-hex run.
 	(
 		"hex-secret",
 		re.compile(
@@ -402,6 +420,12 @@ _TOKEN_RULES: list[Rule] = [
 			r"|[ \t]{1,8}(?:is[ \t]{1,8})?)[\\\"']{0,3}(?P<val>[0-9A-Fa-f]{64})(?![A-Za-z0-9_\-])"
 		),
 		_hex_secret,
+	),
+	# Any other 64-hex run is redacted unless it is labelled as a checksum (see _hex_unlabelled).
+	(
+		"hex-secret",
+		re.compile(r"(?<![A-Za-z0-9_\-])(?P<val>[0-9A-Fa-f]{64})(?![A-Za-z0-9_\-])"),
+		_hex_unlabelled,
 	),
 	# AWS secret access keys have no shape of their own: only the name beside a 40-character value gives them away.
 	(

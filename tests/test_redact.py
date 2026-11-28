@@ -747,3 +747,66 @@ def test_sec5_ntfy_command_line_keeps_the_rest_of_the_command():
 )
 def test_sec5_ntfy_prose_stays(text):
 	assert redact_text(text)[0] == text
+
+
+# --- a bare 64-hex run is a key until something labels it a checksum ------------------------------------------------
+
+KEY64 = "c3d4" * 16
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		KEY64,
+		f"here it is: {KEY64}",
+		f"key {KEY64} end",
+		f'{{"value": "{KEY64}"}}',
+		f"id={KEY64}",
+		f"hash {KEY64}",  # a hash of what? not labelled as a checksum
+		f"x\n{KEY64}\ny",
+		f"{KEY64} release.tar.gz",  # one space: not the sha256sum layout
+		f"note {KEY64}  trailing words",  # two spaces, but not at the start of a line
+		f"api_digest: {KEY64}",  # a secret name beside it wins over the digest word
+	],
+)
+def test_sec5_an_unlabelled_64_hex_run_is_redacted(text):
+	out, counts = redact_text(text)
+	assert KEY64 not in out and counts["hex-secret"] == 1, out
+	assert residual_findings(out) == []
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		f"sha256:{KEY64}",
+		f"sha256: {KEY64}",
+		f"SHA256={KEY64}",
+		f"sha-256 {KEY64}",
+		f"sha256 {KEY64}",
+		f"image: registry.example.org/app@sha256:{KEY64}",
+		f'{{"digest": "{KEY64}"}}',
+		f'{{"digest": "sha256:{KEY64}"}}',
+		f'{{\\"digest\\": \\"sha256:{KEY64}\\"}}',
+		f"digest: {KEY64}",
+		f"Checksum = {KEY64}",
+		f"checksums: {KEY64}",
+		f"sha256sum {KEY64}  release.tar.gz",
+		f"{KEY64}  release.tar.gz",  # sha256sum output
+		f"{KEY64} *release.tar.gz",  # sha256sum binary mode
+		f"build log\n{KEY64}  dist/app.whl\n{KEY64}  dist/app.tar.gz",
+		"0123456789" * 6 + "0123",  # all digits
+		"x" + KEY64,  # glued to other characters
+		KEY64 + "0",  # 65 hex
+		"commit " + "ab12" * 10 + " fixed it",  # a git SHA is 40 hex
+	],
+)
+def test_sec5_labelled_checksums_survive(text):
+	out, counts = redact_text(text)
+	assert out == text and counts["hex-secret"] == 0
+	assert residual_findings(text) == []
+
+
+def test_sec5_each_run_is_judged_on_its_own():
+	other = "e5f6" * 16
+	text = f"sha256: {KEY64}\nsecret value {other}"
+	assert redact_text(text)[0] == f"sha256: {KEY64}\nsecret value [REDACTED:hex-secret]"
