@@ -269,11 +269,14 @@ _NTFY_ARG = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)"""
 
 
 def _ntfy_cli(commands, valued):
-	"""`ntfy <command> [flags] <topic>`: the topic is the first word that is not a flag or a flag's value."""
+	"""`ntfy <command> [flags] <topic>`: the topic is the first word that is not a flag or a flag's value. It may be
+	quoted ('...' or "..."; an unbalanced quote still counts, since leaking is worse than over-redacting) and may follow a `--` terminator, after which it may even
+	start with a dash."""
 	flags = rf"(?:[ \t]+(?:-{{1,2}}(?:{valued})(?:=|[ \t]+){_NTFY_ARG}|-{{1,2}}[A-Za-z][A-Za-z0-9\-]*(?:={_NTFY_ARG})?))*"
 	return re.compile(
-		rf"(?i)(?<![A-Za-z0-9_.\-/@])ntfy[ \t]+(?:{'|'.join(commands)}){flags}[ \t]+"
-		r"(?P<val>[A-Za-z0-9_][A-Za-z0-9_\-]*(?:,[A-Za-z0-9_\-]+)*)(?![A-Za-z0-9_.\-/:@])"
+		rf"(?i)(?<![A-Za-z0-9_.\-/@])ntfy[ \t]+(?:{'|'.join(commands)}){flags}(?P<dd>[ \t]+--)?[ \t]+[\"']?"
+		r"(?P<val>(?(dd)[A-Za-z0-9_\-]|[A-Za-z0-9_])[A-Za-z0-9_\-]*(?:,[A-Za-z0-9_\-]+)*)[\"']?"
+		r"(?![A-Za-z0-9_.\-/:@])"
 	)
 
 

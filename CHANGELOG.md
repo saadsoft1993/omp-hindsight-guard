@@ -12,7 +12,8 @@ may change configuration or behaviour, and the change is listed here.
   or api name; `sha256:` digests, checksums and git SHAs are left alone), AWS secret access keys named
   `aws_secret_access_key` / `SecretAccessKey`, and ntfy topics in URLs, with or without a scheme, any length and
   comma lists (the topics are replaced, the host kept). `ws://` and `wss://` URLs are covered, and so is the
-  command line (`ntfy publish|pub|subscribe|sub [flags] <topic>`, flags and their values skipped).
+  command line (`ntfy publish|pub|subscribe|sub [flags] <topic>`, flags and their values skipped; the topic may be
+  single- or double-quoted and may follow `--`).
 - Redaction: a bare 64-hex run is now redacted as a possible 256-bit key unless it is labelled as a checksum
   (`sha256:`, `sha256=`, `@sha256:`, `digest`, `checksum`, or `sha256sum` output, `<hex>  <file>`). Labelled digests
   are kept; no write is refused for an unlabelled one.

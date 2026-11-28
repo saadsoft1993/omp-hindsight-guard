@@ -162,6 +162,25 @@ def test_ntfy_topic_url_never_reaches_upstream_unchanged(stack):
 		assert url not in sent and "https://ntfy.example.org/[REDACTED:ntfy-topic]" in sent
 
 
+def test_ntfy_commands_and_websocket_urls_never_reach_upstream_with_their_topic(stack):
+	base, _ = stack
+	topic = "alerts-" + "q7zk" * 3
+	for n, text in enumerate(
+		[
+			f'ntfy publish "{topic}" hello',
+			f"ntfy subscribe '{topic}'",
+			f"ntfy publish -- {topic} hello",
+			f"ntfy pub --title x {topic} y",
+			f"wss://ntfy.sh/{topic}/ws",
+		]
+	):
+		body = {"items": [{"content": f"run: {text}", "document_id": f"session-ntfy-{n}"}]}
+		status, _ = call(f"{base}/v1/default/banks/alpha/memories", "POST", A_KEY, body)
+		assert status == 200, text
+		sent = FakeHindsight.seen[-1][3].decode()
+		assert topic not in sent and "[REDACTED:ntfy-topic]" in sent, text
+
+
 def test_integrity_hashes_do_not_quarantine_a_body(stack):
 	base, _ = stack
 	text = '"integrity": "sha512-' + base64.b64encode(hashlib.sha512(b"x").digest()).decode() + '"'

@@ -729,6 +729,30 @@ def test_sec5_ntfy_command_line_topics_are_redacted(command):
 	assert TOPIC not in out and counts["ntfy-topic"] == 1, out
 
 
+@pytest.mark.parametrize(
+	"command",
+	[
+		f'ntfy publish "{TOPIC}" hello',
+		f"ntfy subscribe '{TOPIC}'",
+		f'ntfy pub "{TOPIC}"',
+		f"ntfy publish -- {TOPIC} hello",
+		f"ntfy sub -- '{TOPIC}'",
+		f'ntfy publish --title "disk full" --priority high -- "{TOPIC}" "see the log"',
+		f'ntfy publish -p 5 -- "-{TOPIC}" msg',  # after `--` a topic may start with a dash
+		f"ntfy subscribe '{TOPIC},other-{TOPIC}'",
+		f"ntfy publish \"{TOPIC}' unbalanced",  # a quote that never closes still hides nothing
+	],
+)
+def test_sec5_ntfy_quoted_topics_and_the_option_terminator(command):
+	out, counts = redact_text(command)
+	assert TOPIC not in out and counts["ntfy-topic"] == 1, out
+
+
+def test_sec5_a_quoted_topic_keeps_its_quotes_and_the_rest():
+	out, _ = redact_text(f'ntfy publish --title "a b" "{TOPIC}" "the message"')
+	assert out == 'ntfy publish --title "a b" "[REDACTED:ntfy-topic]" "the message"'
+
+
 def test_sec5_ntfy_command_line_keeps_the_rest_of_the_command():
 	out, _ = redact_text(f'ntfy pub -p 5 --title "hi there" {TOPIC} message')
 	assert out == 'ntfy pub -p 5 --title "hi there" [REDACTED:ntfy-topic] message'
