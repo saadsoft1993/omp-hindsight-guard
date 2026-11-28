@@ -103,10 +103,10 @@ def test_v1_linux_acl_entries_are_read_from_the_posix_acl_attribute(monkeypatch,
 	base = [(0x01, 6, 0xFFFFFFFF), (0x04, 0, 0xFFFFFFFF), (0x20, 0, 0xFFFFFFFF)]
 	for items, secret, bad in (
 		([*base, (0x02, 2, 12345), (0x10, 7, 0xFFFFFFFF)], False, True),  # another user may write
-		([*base, (0x08, 2, 12345)], False, True),  # a group may write
-		([*base, (0x02, 4, 12345)], False, False),  # read only, not a secret
-		([*base, (0x02, 4, 12345)], True, True),  # read, and it is a secret
-		([*base, (0x02, 6, owner)], True, False),  # the owner's own named entry
+		([*base, (0x08, 2, 12345), (0x10, 7, 0xFFFFFFFF)], False, True),  # a group may write
+		([*base, (0x02, 4, 12345), (0x10, 7, 0xFFFFFFFF)], False, False),  # read only, not a secret
+		([*base, (0x02, 4, 12345), (0x10, 7, 0xFFFFFFFF)], True, True),  # read, and it is a secret
+		([*base, (0x02, 6, owner), (0x10, 7, 0xFFFFFFFF)], True, False),  # the owner's own named entry
 	):
 		monkeypatch.setattr(
 			os, "getxattr", lambda p, n, follow_symlinks=True, items=items: entries(*items), raising=False

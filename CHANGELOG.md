@@ -22,8 +22,9 @@ may change configuration or behaviour, and the change is listed here.
 - Security (ACLs): macOS inherited ACL entries (`inherited allow ...`, with the `file_inherit`, `directory_inherit`,
   `limit_inherit` and `only_inherit` flags) are now judged like explicit ones; they were silently ignored, so a
   configuration, key, overlay or backup path could pass while another principal could change or read it. Any ACL line,
-  permission name or POSIX ACL that cannot be parsed makes the path untrusted, and a Linux directory's default ACL is
-  checked. The importer's overlay reader now checks the overlay's own ACL with secret-read protection (it checked
+  permission name or POSIX ACL that cannot be parsed or is not well formed makes the path untrusted. On Linux the
+  owning-group and other entries count as well as named ones (with the mask), and a directory's default ACL is
+  checked the same way. The importer's overlay reader now checks the overlay's own ACL with secret-read protection (it checked
   only the directory) and confirms the pathname still reaches the opened file, and the launcher treats an overlay as
   a secret (unreadable by group, other or ACL). `backup.sh` refuses, before creating anything or calling a dump
   tool, when an ancestor carries an inherited writable ACL.

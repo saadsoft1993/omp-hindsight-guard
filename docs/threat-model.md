@@ -85,9 +85,14 @@ against whom, what it does not defend, and where each control lives and is teste
   - **Nothing is skipped silently.** An ACL line that cannot be parsed, a permission or flag name this code does not
     know, unexpected `ls` output, an unreadable or malformed POSIX ACL, or a tool that cannot run all make the path
     untrusted.
-  - **Linux:** a named user or group with write (or, for a secret file, read) permission in the access ACL is
-    refused. A directory's *default* ACL (what a new file in it will start with) is checked like its access ACL. The
-    ACL mask is not applied, so an entry the mask would neutralise is still refused (conservative).
+  - **Linux:** every POSIX ACL entry that gives someone other than the owner access counts: named users and
+    groups, the owning group and everybody else. A named entry and the owning group are cut down by the ACL mask,
+    as the kernel does; the "other" entry is not. Write access is refused (a sticky directory such as `/tmp` may be
+    writable by others), and so is read access for a file that holds a secret. A directory's *default* ACL (what a
+    new file or directory in it will start with) is checked the same way, with no sticky exemption, because
+    `mkdir -p` creates missing directories with it. An ACL attribute that is not well formed is untrusted: wrong
+    version, no entries, permission bits beyond rwx, a missing user, group or other entry, a duplicate entry, or a
+    named entry without a mask.
   - Not covered: platforms other than macOS and Linux, and filesystems without ACL support report none. A file
     system that stores ACLs this code cannot see is outside what the walk can prove.
   A path that fails the walk is treated as unknown

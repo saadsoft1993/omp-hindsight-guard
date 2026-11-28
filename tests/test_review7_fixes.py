@@ -6,6 +6,7 @@ getxattr data that was captured or built by hand, so they run everywhere."""
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -220,6 +221,7 @@ def posix_acl(*items):
 
 
 BASE = [(0x01, 6, 0xFFFFFFFF), (0x04, 0, 0xFFFFFFFF), (0x20, 0, 0xFFFFFFFF)]
+MASK7 = (0x10, 7, 0xFFFFFFFF)  # the kernel always stores a mask beside named entries
 
 
 def xattrs(monkeypatch, **attrs):
@@ -232,11 +234,11 @@ def xattrs(monkeypatch, **attrs):
 def test_w1_a_linux_default_acl_that_lets_another_user_write_is_untrusted(monkeypatch, tmp_path):
 	directory = tmp_path / "d"
 	directory.mkdir()
-	xattrs(monkeypatch, default=posix_acl(*BASE, (0x02, 2, 12345), (0x10, 7, 0xFFFFFFFF)))
+	xattrs(monkeypatch, default=posix_acl(*BASE, (0x02, 2, 12345), MASK7))
 	assert "default ACL" in trustwalk._acl_linux(str(directory), False)
-	xattrs(monkeypatch, default=posix_acl(*BASE, (0x08, 7, 12345)))
+	xattrs(monkeypatch, default=posix_acl(*BASE, (0x08, 7, 12345), MASK7))
 	assert trustwalk._acl_linux(str(directory), False) is not None
-	xattrs(monkeypatch, default=posix_acl(*BASE, (0x02, 4, 12345)))  # read only: nothing to replace
+	xattrs(monkeypatch, default=posix_acl(*BASE, (0x02, 4, 12345), MASK7))  # read only: nothing to replace
 	assert trustwalk._acl_linux(str(directory), False) is None
 	xattrs(monkeypatch, access=posix_acl(*BASE), default=posix_acl(*BASE))
 	assert trustwalk._acl_linux(str(directory), False) is None
@@ -259,6 +261,109 @@ def test_w1_a_posix_acl_that_cannot_be_parsed_is_untrusted(monkeypatch, tmp_path
 	xattrs(monkeypatch, **{name: raw})
 	with pytest.raises(trustwalk.TrustError):
 		trustwalk._acl_linux(str(path), False)
+
+
+# --- Review follow-up: owning-group and other entries, the mask, and ACLs that are not well formed -----------------
+
+U_OBJ, G_OBJ, OTHER, MASK = 0x01, 0x04, 0x20, 0x10
+NONE = 0xFFFFFFFF
+
+
+def acl_of(user=6, group=0, other=0, *extra):
+	return posix_acl((U_OBJ, user, NONE), (G_OBJ, group, NONE), (OTHER, other, NONE), *extra)
+
+
+@pytest.mark.parametrize("name", ["access", "default"])
+@pytest.mark.parametrize(
+	("raw", "secret", "bad"),
+	[
+		(acl_of(group=2), False, True),  # the owning group may write
+		(acl_of(group=6), False, True),
+		(acl_of(other=2), False, True),  # everybody may write
+		(acl_of(other=7), False, True),
+		(acl_of(group=4), False, False),  # reading is fine for something that is not a secret
+		(acl_of(other=5), False, False),
+		(acl_of(6, 7, 0, (MASK, 5, NONE)), False, False),  # the mask leaves read and execute
+		(acl_of(6, 7, 0, (MASK, 2, NONE)), False, True),  # the mask leaves write
+		(acl_of(group=4), True, True),  # a secret the owning group can read (access ACL only, see below)
+		(acl_of(other=4), True, True),
+	],
+)
+def test_review_group_obj_and_other_entries_count_with_the_mask(
+	monkeypatch, tmp_path, name, raw, secret, bad
+):
+	path = tmp_path / "d"
+	path.mkdir()
+	xattrs(monkeypatch, **{name: raw})
+	if name == "default" and secret:
+		bad = False  # a default ACL is only about what is created, never about reading the directory's secret
+	problem = trustwalk._acl_linux(str(path), secret)
+	assert (problem is not None) == bad, (name, raw.hex(), secret)
+
+
+def test_review_a_group_entry_is_cut_down_by_the_mask_but_other_is_not(monkeypatch, tmp_path):
+	path = tmp_path / "d"
+	path.mkdir()
+	cases = [
+		(acl_of(6, 7, 0, (MASK, 0, NONE)), None),
+		(acl_of(6, 0, 2, (MASK, 0, NONE)), "write"),
+		(acl_of(0, 0, 0, (0x02, 6, 12345), (MASK, 4, NONE)), None),  # a named user, masked to read
+	]
+	for raw, expected in cases:
+		xattrs(monkeypatch, default=raw)
+		problem = trustwalk._acl_linux(str(path), False)
+		assert (problem is None) == (expected is None), raw.hex()
+
+
+def test_review_a_sticky_directory_may_be_writable_by_others_but_its_default_acl_may_not(
+	monkeypatch, tmp_path
+):
+	path = tmp_path / "d"
+	path.mkdir()
+	path.chmod(0o1777)
+	xattrs(monkeypatch, access=acl_of(other=7, group=7))
+	assert trustwalk._acl_linux(str(path), False) is None
+	xattrs(monkeypatch, default=acl_of(other=2))
+	assert "default ACL" in trustwalk._acl_linux(str(path), False)
+	path.chmod(0o777)  # not sticky: the same access ACL is refused
+	xattrs(monkeypatch, access=acl_of(other=7))
+	assert "ACL entry" in trustwalk._acl_linux(str(path), False)
+
+
+@pytest.mark.parametrize(
+	"raw",
+	[
+		b"\x02\x00\x00\x00",  # a header and no entries
+		acl_of(user=8),  # a permission bit outside rwx
+		acl_of(other=0x10),
+		posix_acl((U_OBJ, 6, NONE), (OTHER, 0, NONE)),  # no group_obj
+		posix_acl((G_OBJ, 0, NONE), (OTHER, 0, NONE)),  # no user_obj
+		posix_acl((U_OBJ, 6, NONE), (G_OBJ, 0, NONE)),  # no other
+		posix_acl((U_OBJ, 6, NONE), (U_OBJ, 6, NONE), (G_OBJ, 0, NONE), (OTHER, 0, NONE)),  # user_obj twice
+		posix_acl((U_OBJ, 6, NONE), (G_OBJ, 0, NONE), (G_OBJ, 0, NONE), (OTHER, 0, NONE)),
+		posix_acl((U_OBJ, 6, NONE), (G_OBJ, 0, NONE), (OTHER, 0, NONE), (OTHER, 2, NONE)),
+		acl_of(6, 0, 0, (0x02, 4, 12345), (0x02, 4, 12345), (MASK, 7, NONE)),  # the same named user twice
+		acl_of(6, 0, 0, (0x08, 4, 12345), (0x08, 6, 12345), (MASK, 7, NONE)),  # the same named group twice
+		acl_of(6, 0, 0, (MASK, 7, NONE), (MASK, 7, NONE)),  # two masks
+		acl_of(6, 0, 0, (0x02, 4, 12345)),  # a named user and no mask
+		acl_of(6, 0, 0, (0x08, 4, 12345)),  # a named group and no mask
+	],
+)
+@pytest.mark.parametrize("name", ["access", "default"])
+def test_review_a_malformed_posix_acl_is_untrusted(monkeypatch, tmp_path, raw, name):
+	path = tmp_path / "d"
+	path.mkdir()
+	xattrs(monkeypatch, **{name: raw})
+	with pytest.raises(trustwalk.TrustError):
+		trustwalk._acl_linux(str(path), False)
+
+
+def test_review_a_well_formed_acl_with_every_entry_kind_is_still_accepted(monkeypatch, tmp_path):
+	path = tmp_path / "d"
+	path.mkdir()
+	good = acl_of(7, 5, 0, (0x02, 4, 12345), (0x08, 4, 12346), (MASK, 5, NONE))
+	xattrs(monkeypatch, access=good, default=good)
+	assert trustwalk._acl_linux(str(path), False) is None
 
 
 # --- W2: the overlay's own ACL, for the importer's reader and for the launcher -------------------------------------
@@ -349,6 +454,62 @@ def test_w2_the_launcher_treats_an_overlay_as_a_secret(runner, world):
 
 
 # --- W3: the backup directory below an inherited writable ancestor -------------------------------------------------
+
+
+FAKE_ACL = """\
+import os, sys
+sys.platform = "linux"
+_target = os.path.realpath(os.environ["OHG_FAKE_ACL_PATH"])
+_blob = bytes.fromhex(os.environ["OHG_FAKE_ACL_HEX"])
+os.listxattr = lambda path, follow_symlinks=True: (
+	["system.posix_acl_default"] if os.path.realpath(path) == _target else []
+)
+os.getxattr = lambda path, name, follow_symlinks=True: _blob
+"""
+
+
+def fake_default_acl(tmp_path, ancestor, raw):
+	"""An environment in which every python started by the backup script sees `raw` as the default ACL of `ancestor`
+	(as a Linux filesystem would report it), whatever this machine is."""
+	hook = tmp_path / "fakeacl"
+	hook.mkdir()
+	(hook / "sitecustomize.py").write_text(FAKE_ACL)
+	return {"PYTHONPATH": str(hook), "OHG_FAKE_ACL_PATH": str(ancestor), "OHG_FAKE_ACL_HEX": raw.hex()}
+
+
+@pytest.mark.parametrize("group,other", [(0, 2), (2, 0), (7, 7)])
+def test_review_backup_refuses_below_a_default_acl_that_lets_others_write(rig, tmp_path, group, other):
+	"""mkdir -p would create the missing directories with that default ACL; the check before it must refuse."""
+	shared = tmp_path / "shared"
+	shared.mkdir(mode=0o700)
+	target = shared / "a" / "b" / "backups"  # a and b do not exist yet
+	env = fake_default_acl(tmp_path, shared, acl_of(group=group, other=other))
+	done = run_backup(rig, HINDSIGHT_BACKUP_DIR=str(target), **env)
+	assert done.returncode == 1 and "not in a trusted location" in done.stderr
+	assert not (shared / "a").exists()  # nothing was created
+	assert not rig["log"].exists()  # no dump tool, no export
+
+
+def test_review_backup_still_runs_below_a_harmless_default_acl(rig, tmp_path):
+	shared = tmp_path / "shared"
+	shared.mkdir(mode=0o700)
+	env = fake_default_acl(tmp_path, shared, acl_of(group=5, other=0))
+	done = run_backup(rig, HINDSIGHT_BACKUP_DIR=str(shared / "a" / "b" / "backups"), **env)
+	assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.skipif(
+	not (sys.platform.startswith("linux") and shutil.which("setfacl")), reason="needs Linux setfacl"
+)
+@pytest.mark.parametrize("entry", ["o::rwx", "g::rwx"])
+def test_review_backup_refuses_below_a_real_linux_default_acl(rig, tmp_path, entry):
+	shared = tmp_path / "shared"
+	shared.mkdir(mode=0o700)
+	subprocess.run([shutil.which("setfacl"), "-d", "-m", entry, str(shared)], check=True)
+	target = shared / "a" / "b" / "backups"
+	done = run_backup(rig, HINDSIGHT_BACKUP_DIR=str(target))
+	assert done.returncode == 1 and "not in a trusted location" in done.stderr
+	assert not (shared / "a").exists() and not rig["log"].exists()
 
 
 @mac_only

@@ -124,30 +124,55 @@ def _acl_entries_macos(paths: list[str]) -> dict[str, list[tuple[str, str, set[s
 	return found
 
 
-_POSIX_TAGS = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20}  # user_obj, user, group_obj, group, mask, other
+_USER_OBJ, _USER, _GROUP_OBJ, _GROUP, _MASK, _OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 
 
-def _posix_acl(path: str, name: str, owner: int, secret: bool, what: str) -> str | None:
-	"""A problem in one POSIX ACL attribute (`name`) of `path`, or None. A malformed attribute is untrusted."""
+def _read_posix_acl(path: str, name: str) -> list[tuple[int, int, int]]:
+	"""The entries (tag, permissions, id) of one POSIX ACL attribute, validated the way the kernel does: version 2,
+	at least one entry, permissions within rwx, exactly one each of user_obj, group_obj and other, at most one mask,
+	no named entry twice and a mask whenever there is a named entry. Anything else is untrusted, not guessed at."""
 	try:
 		raw = os.getxattr(path, name, follow_symlinks=False)
 	except OSError as err:
 		raise TrustError(f"cannot read the ACL of {path} ({err.strerror})") from None
-	if len(raw) < 4 or (len(raw) - 4) % 8 or int.from_bytes(raw[:4], "little") != 2:
+	if len(raw) < 12 or (len(raw) - 4) % 8 or int.from_bytes(raw[:4], "little") != 2:
 		raise TrustError(f"the ACL of {path} cannot be parsed")
+	entries = []
 	for offset in range(4, len(raw), 8):
 		tag = int.from_bytes(raw[offset : offset + 2], "little")
 		perm = int.from_bytes(raw[offset + 2 : offset + 4], "little")
 		who = int.from_bytes(raw[offset + 4 : offset + 8], "little")
-		if tag not in _POSIX_TAGS:
+		if tag not in (_USER_OBJ, _USER, _GROUP_OBJ, _GROUP, _MASK, _OTHER):
 			raise TrustError(f"the ACL of {path} has an unknown entry")
-		if tag == 0x02 and who == owner:  # the owner's own named entry
+		if perm & ~0o7:
+			raise TrustError(f"the ACL of {path} has permission bits outside rwx")
+		entries.append((tag, perm, who))
+	tags = [(tag, who if tag in (_USER, _GROUP) else 0) for tag, _, who in entries]
+	if len(set(tags)) != len(tags):
+		raise TrustError(f"the ACL of {path} has a duplicate entry")
+	present = {tag for tag, _ in tags}
+	if not {_USER_OBJ, _GROUP_OBJ, _OTHER} <= present:
+		raise TrustError(f"the ACL of {path} lacks a required entry")
+	if present & {_USER, _GROUP} and _MASK not in present:
+		raise TrustError(f"the ACL of {path} has named entries but no mask")
+	return entries
+
+
+def _posix_acl(path: str, name: str, owner: int, secret: bool, what: str, exempt_sticky: bool) -> str | None:
+	"""A problem in one POSIX ACL attribute (`name`) of `path`, or None. Every entry that gives someone other than the
+	owner access counts, as the kernel would grant it: named users and groups and the owning group (each cut down by
+	the mask) and everybody else. `exempt_sticky`: a sticky directory such as /tmp may be writable by others."""
+	entries = _read_posix_acl(path, name)
+	mask = next((perm for tag, perm, _ in entries if tag == _MASK), 0o7)
+	for tag, perm, who in entries:
+		if tag in (_USER_OBJ, _MASK) or (tag == _USER and who == owner):  # the owner's own entries
 			continue
-		if tag in (0x02, 0x08):  # a named user or a named group
-			if perm & 0x02:
-				return f"{path} has {what} that lets another user or group write to it"
-			if secret and perm & 0x04:
-				return f"{path} has {what} that lets another user or group read it"
+		if tag != _OTHER:
+			perm &= mask
+		if perm & 0o2 and not exempt_sticky:
+			return f"{path} has {what} that lets another user or group write to it"
+		if secret and perm & 0o4:
+			return f"{path} has {what} that lets another user or group read it"
 	return None
 
 
@@ -160,13 +185,14 @@ def _acl_linux(path: str, secret: bool) -> str | None:
 		if err.errno in (95, 61, 38):  # ENOTSUP, ENODATA, ENOSYS: no ACLs on this filesystem
 			return None
 		raise TrustError(f"cannot inspect ACLs of {path} ({err.strerror})") from None
-	owner = os.lstat(path).st_uid
+	info = os.lstat(path)
 	if "system.posix_acl_access" in names:
-		problem = _posix_acl(path, "system.posix_acl_access", owner, secret, "an ACL entry")
+		sticky = stat.S_ISDIR(info.st_mode) and bool(info.st_mode & stat.S_ISVTX)
+		problem = _posix_acl(path, "system.posix_acl_access", info.st_uid, secret, "an ACL entry", sticky)
 		if problem:
 			return problem
 	if "system.posix_acl_default" in names:
-		return _posix_acl(path, "system.posix_acl_default", owner, False, "a default ACL entry")
+		return _posix_acl(path, "system.posix_acl_default", info.st_uid, False, "a default ACL entry", False)
 	return None
 
 
