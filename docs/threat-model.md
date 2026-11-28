@@ -218,6 +218,8 @@ launches unchanged. The tests run the helper through zsh, bash 5, bash 3.2 (macO
 ## 4. Residual risks you accept by using it
 
 1. **Redaction is incomplete** (SECURITY.md). Anything that gets through is stored and recalled.
+   Known limit in the ntfy rules: a topic after 65 or more ntfy flags is not redacted; the cap keeps the scan
+   linear.
 2. **A holder of a bank key has that bank.** It can read everything in it (reads are not redacted), write to it
    (writes are), create and refresh mental models, and run `reflect`, which makes the server call its language
    model. The proxy has no rate limit and no per-key quota; a valid key can make many requests. The server uses a

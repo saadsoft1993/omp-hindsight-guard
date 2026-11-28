@@ -12,3 +12,4 @@ overlays/
 *.jsonl
 .omp/
 keys/
+uv.lock
