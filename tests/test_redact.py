@@ -834,3 +834,42 @@ def test_sec5_each_run_is_judged_on_its_own():
 	other = "e5f6" * 16
 	text = f"sha256: {KEY64}\nsecret value {other}"
 	assert redact_text(text)[0] == f"sha256: {KEY64}\nsecret value [REDACTED:hex-secret]"
+
+
+# --- ntfy command-line scanning is linear: no input makes it back off exponentially ---------------------------------
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"ntfy pub" + " -a" * 40,
+		"ntfy sub" + " -a" * 40,
+		"ntfy pub" + " -p" * 40,
+		"ntfy sub" + " -p" * 40,
+		"ntfy pub" + " -P" * 40,
+		"ntfy pub" + " -T" * 40,
+		"ntfy publish" + " --title x" * 40,
+		"ntfy publish" + " --title" * 40,
+		"ntfy subscribe" + " --since 1" * 40,
+		"ntfy pub" + " -a=x" * 40,
+		"ntfy pub" + ' -a "x"' * 40,
+		"ntfy pub" + " -a" * 4000,
+		"ntfy pub" + " " * 5000 + "-",
+	],
+)
+def test_sec6_ntfy_flag_scanning_does_not_backtrack(text):
+	started = time.monotonic()
+	redact_text(text)
+	assert time.monotonic() - started < 0.2
+
+
+def test_sec6_a_topic_after_many_flags_is_still_found():
+	command = "ntfy pub" + " -a -T x" * 20 + f" {TOPIC} hello"
+	out, counts = redact_text(command)
+	assert TOPIC not in out and counts["ntfy-topic"] == 1
+
+
+def test_sec6_flag_names_are_case_sensitive_but_commands_are_not():
+	assert TOPIC not in redact_text(f"NTFY PUB -A x -a y {TOPIC}")[0]
+	# -P takes a value when publishing, -p too: both skip their value and find the topic after it
+	assert TOPIC not in redact_text(f"ntfy publish -P 1 -p 2 {TOPIC}")[0]

@@ -266,15 +266,28 @@ _NTFY_VALUE_FLAGS_PUBLISH = (
 # `-p` is --poll (a switch) when subscribing, and `--since`, `--from-config` and friends take a value.
 _NTFY_VALUE_FLAGS_SUBSCRIBE = "u|user|c|config|H|header|since|C|from-config|token|P|wait-pid"
 _NTFY_ARG = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)"""
+# The value of a flag that was written as `--flag value`: quoted, or a word that does not start with a dash.
+_NTFY_VALUE = r"""(?:"[^"\n]*"|'[^'\n]*'|(?!-)[^\s"']+)"""
 
 
 def _ntfy_cli(commands, valued):
 	"""`ntfy <command> [flags] <topic>`: the topic is the first word that is not a flag or a flag's value. It may be
-	quoted ('...' or "..."; an unbalanced quote still counts, since leaking is worse than over-redacting) and may follow a `--` terminator, after which it may even
-	start with a dash."""
-	flags = rf"(?:[ \t]+(?:-{{1,2}}(?:{valued})(?:=|[ \t]+){_NTFY_ARG}|-{{1,2}}[A-Za-z][A-Za-z0-9\-]*(?:={_NTFY_ARG})?))*"
+	quoted ('...' or "..."; an unbalanced quote still counts, since leaking is worse than over-redacting) and may follow
+	a `--` terminator, after which it may even start with a dash.
+
+	Each flag can be read in exactly one way, so the loop cannot backtrack exponentially on input such as
+	`ntfy pub -a -a -a ...`: a flag that takes a value is followed by one (a word that does not start with a dash, or
+	`=value`), a value flag followed directly by another flag is taken as a switch, and every other flag is a
+	switch. The loop is also bounded (64 flags)."""
+	named = rf"-{{1,2}}(?-i:{valued})"  # flags are case-sensitive: -a and -A are different flags
+	flag = (
+		rf"{named}(?:=(?:{_NTFY_ARG})|[ \t]+{_NTFY_VALUE})"  # takes a value
+		rf"|{named}(?=[ \t]+-)"  # a value flag whose value is missing: the next word is another flag
+		rf"|-{{1,2}}(?!(?-i:{valued})(?:[=\s]|$))[A-Za-z][A-Za-z0-9\-]*(?![A-Za-z0-9\-])(?:={_NTFY_ARG})?"  # a switch
+	)
 	return re.compile(
-		rf"(?i)(?<![A-Za-z0-9_.\-/@])ntfy[ \t]+(?:{'|'.join(commands)}){flags}(?P<dd>[ \t]+--)?[ \t]+[\"']?"
+		rf"(?i)(?<![A-Za-z0-9_.\-/@])ntfy[ \t]+(?:{'|'.join(commands)})(?:[ \t]+(?:{flag})){{0,64}}"
+		r"(?P<dd>[ \t]+--)?[ \t]+[\"']?"
 		r"(?P<val>(?(dd)[A-Za-z0-9_\-]|[A-Za-z0-9_])[A-Za-z0-9_\-]*(?:,[A-Za-z0-9_\-]+)*)[\"']?"
 		r"(?![A-Za-z0-9_.\-/:@])"
 	)
