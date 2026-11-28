@@ -624,6 +624,51 @@ def test_sec4_other_jwt_segments_are_still_redacted():
 	assert kid not in out and counts["jwt"] == 1
 
 
+@pytest.mark.parametrize(
+	"header",
+	[
+		b'{"alg":"RS256","cty":{"client_secret":"' + b"q7Zk" * 6 + b'"}}',  # a nested object under cty
+		b'{"alg":"RS256","typ":["' + b"q7Zk" * 6 + b'"]}',  # an array
+		b'{"alg":"' + b"q7Zk" * 6 + b'","typ":"JWT"}',  # an algorithm nobody registered
+		b'{"alg":"HS256","typ":"' + b"q7Zk" * 12 + b'"}',  # a long label
+		b'{"alg":"HS256","typ":"' + b"ab_" + b"Q7zk" * 5 + b'"}',  # a secret-shaped label (too long, odd)
+		b'{"alg":"HS256","typ":"' + b"Q7zk" * 5 + b'"}',  # 20 letters and digits: credential-shaped
+		b'{"alg":"HS256","cty":"' + b"Q7zk" * 5 + b'"}',  # the same under cty
+		b'{"alg":"' + b"Q7zk" * 10 + b'"}',  # a 40-character secret as the algorithm
+		b'{"alg":"HS256","typ":"JWT","cty":"' + b"Q7zk" * 12 + b'"}',  # over 64 bytes decoded
+		b'{"alg":"HS256","typ":"JWT","enc":"' + b"q7Zk" * 6 + b'"}',  # another key
+	],
+)
+def test_sec5_jwt_header_exemption_checks_values_not_only_key_names(header):
+	segment = _b64u(header)
+	text = f"header {segment} end"
+	out, counts = redact_text(text)
+	assert segment not in out and counts["jwt"] == 1
+	assert residual_findings(text) != []
+
+
+def test_sec5_standard_jwt_headers_stay_exempt():
+	for raw in (
+		b'{"alg":"HS256","typ":"JWT"}',
+		b'{"alg":"RS256","typ":"JWT","cty":"JWT"}',
+		b'{"alg":"EdDSA","typ":"at+jwt"}',
+		b'{"alg":"none"}',
+		b'{"alg":"ECDH-ES+A128KW","cty":"application/json"}',
+	):
+		segment = _b64u(raw)
+		if len(segment) < 40:  # the segment rule only looks at long ones; the residual scan sees all
+			assert residual_findings(f"x {segment} y") == []
+			continue
+		text = f"header {segment} only"
+		assert redact_text(text)[0] == text
+		assert residual_findings(text) == []
+
+
+def test_sec5_a_deeply_nested_header_does_not_crash_the_scan():
+	segment = _b64u(b'{"alg":' + b"[" * 100000)
+	assert segment not in redact_text(f"x {segment}")[0]
+
+
 @pytest.mark.parametrize("integrity", [INTEGRITY_512, INTEGRITY_256])
 def test_sec4_integrity_hashes_are_not_residual_findings(integrity):
 	text = f'"integrity": "{integrity}",'

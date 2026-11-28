@@ -148,15 +148,61 @@ def _notion_secret(_m, value):
 	return _has_digit(value) and any(c.isupper() for c in value)
 
 
+_JWT_ALG = frozenset(
+	{
+		# JWS (RFC 7518 3.1, RFC 8037) and JWE key management (RFC 7518 4.1, RFC 8037 3.2)
+		"none",
+		*(f"{kind}{bits}" for kind in ("HS", "RS", "ES", "PS") for bits in (256, 384, 512)),
+		"ES256K",
+		"EdDSA",
+		"RSA1_5",
+		"RSA-OAEP",
+		"RSA-OAEP-256",
+		"A128KW",
+		"A192KW",
+		"A256KW",
+		"dir",
+		"ECDH-ES",
+		"ECDH-ES+A128KW",
+		"ECDH-ES+A192KW",
+		"ECDH-ES+A256KW",
+		"A128GCMKW",
+		"A192GCMKW",
+		"A256GCMKW",
+		"PBES2-HS256+A128KW",
+		"PBES2-HS384+A192KW",
+		"PBES2-HS512+A256KW",
+	}
+)
+_JWT_LABEL = re.compile(r"[A-Za-z0-9+./_-]{1,24}")
+_JWT_MAX_BYTES = 64
+
+
+def _jwt_label(value):
+	"""A `typ` or `cty` such as JWT, at+jwt or application/jwt: short, plain, and not a credential-shaped run of
+	letters and digits."""
+	if not isinstance(value, str) or _JWT_LABEL.fullmatch(value) is None:
+		return False
+	return not (len(value) >= 16 and _has_digit(value) and any(c.isalpha() for c in value))
+
+
 def _public_jwt_header(value):
-	"""A base64url segment that decodes to a JSON object naming only the algorithm, type or content type: the
-	header every token of a scheme shares, which says nothing secret."""
+	"""A base64url segment that decodes to exactly the header every token of a scheme shares: a JSON object whose
+	`alg` is a registered algorithm name and whose only other keys, `typ` and `cty`, are short plain labels, in at
+	most 64 bytes. The values are checked, not just the key names: a nested object, an array, an unknown algorithm
+	or a long or odd label could carry a secret, so none of them is exempt."""
 	try:
 		raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+		if len(raw) > _JWT_MAX_BYTES:
+			return False
 		header = json.loads(raw)
-	except (binascii.Error, ValueError):
+	except (binascii.Error, ValueError, RecursionError):
 		return False
-	return isinstance(header, dict) and bool(header) and set(header) <= {"alg", "typ", "cty"}
+	if not isinstance(header, dict) or not set(header) <= {"alg", "typ", "cty"}:
+		return False
+	if not isinstance(header.get("alg"), str) or header["alg"] not in _JWT_ALG:
+		return False
+	return all(_jwt_label(header[key]) for key in ("typ", "cty") if key in header)
 
 
 def _jwt_segment(_m, value):

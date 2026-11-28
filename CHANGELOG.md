@@ -5,8 +5,10 @@ may change configuration or behaviour, and the change is listed here.
 
 ## Unreleased
 
-- Redaction: new rules for ClickUp tokens (`pk_<digits>_<token>`), single-segment `eyJ...` tokens (a header that
-  names only `alg`, `typ` or `cty` is public and kept), 64-hex secrets (only beside a key, token, secret, password
+- Redaction: new rules for ClickUp tokens (`pk_<digits>_<token>`), single-segment `eyJ...` tokens (only the standard
+  header is public and kept: a registered `alg`, plus optional `typ` and `cty` of at most 24 plain label characters,
+  in at most 64 decoded bytes; any other key, a nested value, an unknown algorithm or a credential-shaped label is
+  redacted), 64-hex secrets (only beside a key, token, secret, password
   or api name; `sha256:` digests, checksums and git SHAs are left alone), AWS secret access keys named
   `aws_secret_access_key` / `SecretAccessKey`, and ntfy topics in URLs, with or without a scheme, any length and
   comma lists (the topics are replaced, the host kept).
