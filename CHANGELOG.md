@@ -26,6 +26,9 @@ may change configuration or behaviour, and the change is listed here.
   only the directory) and confirms the pathname still reaches the opened file, and the launcher treats an overlay as
   a secret (unreadable by group, other or ACL). `backup.sh` refuses, before creating anything or calling a dump
   tool, when an ancestor carries an inherited writable ACL.
+- CI: `.github/workflows/ci.yml` runs the test suite (Python 3.10 and 3.13), the `tools/public-tree-check` tests and
+  a gitleaks scan of the full history on every push and pull request. Actions are pinned to full commit SHAs, the
+  gitleaks download is verified against a recorded SHA-256, the token is read-only and no secrets are used.
 - Proxy: after redaction the residual scan runs on every write body. A body that still looks secret is answered
   `422` and is not forwarded or stored (the proxy's form of quarantine). Share-link prefixes in
   `import.allow_link_prefixes` are ignored by this scan, as they are by the import's own.

@@ -5,8 +5,10 @@ before its fix. The macOS tests use real `chmod +a` on temporary directories; th
 getxattr data that was captured or built by hand, so they run everywhere."""
 
 import os
+import re
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -371,3 +373,35 @@ def test_w3_backup_refuses_an_existing_directory_that_carries_an_inherited_grant
 	done = run_backup(rig, HINDSIGHT_BACKUP_DIR=str(target))
 	assert done.returncode == 1 and "not in a trusted location" in done.stderr
 	assert not rig["log"].exists()
+
+
+# --- W4: the CI workflow is the automatic gate ---------------------------------------------------------------------
+
+WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+
+
+def test_w4_the_workflow_exists_and_is_read_only_secretless_and_pinned():
+	import yaml
+
+	text = WORKFLOW.read_text()
+	data = yaml.safe_load(text)
+	assert data["permissions"] == {"contents": "read"}
+	assert "secrets." not in text and "pull_request_target" not in text
+	uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)", text, re.M)
+	assert uses  # there are actions to pin
+	for ref in uses:
+		assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), f"not pinned to a full commit: {ref}"
+	for job in data["jobs"].values():
+		for step in job["steps"]:
+			if str(step.get("uses", "")).startswith("actions/checkout"):
+				assert step["with"]["persist-credentials"] is False
+
+
+def test_w4_the_workflow_runs_the_three_gates():
+	data = __import__("yaml").safe_load(WORKFLOW.read_text())
+	runs = "\n".join(step.get("run", "") for job in data["jobs"].values() for step in job["steps"])
+	assert "pytest" in runs and "--editable ." in runs
+	assert "unittest discover -s tools/public-tree-check" in runs
+	assert "gitleaks detect" in runs
+	assert "sha256sum --check" in runs  # the scanner download is verified before it runs
+	assert re.search(r"GITLEAKS_SHA256: [0-9a-f]{64}", WORKFLOW.read_text())
