@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import socket
 import threading
@@ -158,6 +160,13 @@ def test_ntfy_topic_url_never_reaches_upstream_unchanged(stack):
 		assert status == 200
 		sent = FakeHindsight.seen[-1][3].decode()
 		assert url not in sent and "https://ntfy.example.org/[REDACTED:ntfy-topic]" in sent
+
+
+def test_integrity_hashes_do_not_quarantine_a_body(stack):
+	base, _ = stack
+	text = '"integrity": "sha512-' + base64.b64encode(hashlib.sha512(b"x").digest()).decode() + '"'
+	body = {"items": [{"content": text, "document_id": "session-5"}]}
+	assert call(f"{base}/v1/default/banks/alpha/memories", "POST", A_KEY, body)[0] == 200
 
 
 def test_checksums_and_container_digests_reach_upstream_intact(stack):

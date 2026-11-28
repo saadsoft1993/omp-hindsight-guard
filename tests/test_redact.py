@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import os
 import time
 
@@ -560,3 +561,80 @@ def test_sec4_hashed_document_id_survives():
 	doc_id = "mnemopi:alpha:x@h" + HEX64
 	out, _ = redact_json({"items": [{"content": "c", "document_id": doc_id}]})
 	assert out["items"][0]["document_id"] == doc_id
+
+
+def _b64u(raw):
+	return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+# A public header (alg/typ/cty only, long enough for the single-segment rule) and a payload that is not one.
+PUBLIC_HEADER = _b64u(b'{"alg":"RS256","typ":"JWT","cty":"JWT"}')
+PAYLOAD_SEGMENT = _b64u(b'{"sub":"1234567890","name":"ab ab ab ab ab"}')
+# Real digests of a fixed input (public, built at runtime), as an npm lockfile writes them.
+INTEGRITY_512 = "sha512-" + base64.b64encode(hashlib.sha512(b"x").digest()).decode()
+INTEGRITY_256 = "sha256-" + base64.b64encode(hashlib.sha256(b"x").digest()).decode()
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"curl -d hi ntfy.sh/" + "ab" * 8,
+		"curl -d hi ntfy.example.org/ab",
+		"curl -d hi my-ntfy:8080/x",
+		"https://ntfy.sh/" + "ab" * 8 + "," + "cd" * 8,
+		"ntfy.sh/ab,cd",
+		"https://ntfy.sh/" + "a" * 100,
+	],
+)
+def test_sec4_ntfy_without_scheme_and_lists(text):
+	out, counts = redact_text(text)
+	assert counts["ntfy-topic"] == 1
+	assert "ab" * 8 not in out and "/ab" not in out and "/x" not in out and "cd" * 8 not in out
+	assert "a" * 100 not in out and ",cd" not in out
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"src/ntfy/client.py",
+		"see ntfy.sh/docs",
+		"https://ntfy.sh/v1/health",
+		"ntfy.sh/",
+		"import ntfy.sh",
+	],
+)
+def test_sec4_ntfy_lookalikes_stay(text):
+	assert redact_text(text)[0] == text
+
+
+def test_sec4_public_jwt_header_is_not_redacted_or_a_residual():
+	text = f"header {PUBLIC_HEADER} only"
+	assert redact_text(text)[0] == text
+	assert residual_findings(text) == []
+	standard = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+	assert residual_findings(f"x {standard} y") == []
+
+
+def test_sec4_other_jwt_segments_are_still_redacted():
+	out, counts = redact_text(f"payload {PAYLOAD_SEGMENT} end")
+	assert PAYLOAD_SEGMENT not in out and counts["jwt"] == 1
+	# A header that carries anything beyond alg/typ/cty (a key id) is not the shared header.
+	kid = _b64u(b'{"alg":"RS256","typ":"JWT","kid":"ab ab ab ab ab ab"}')
+	out, counts = redact_text(f"h {kid}")
+	assert kid not in out and counts["jwt"] == 1
+
+
+@pytest.mark.parametrize("integrity", [INTEGRITY_512, INTEGRITY_256])
+def test_sec4_integrity_hashes_are_not_residual_findings(integrity):
+	text = f'"integrity": "{integrity}",'
+	assert (
+		residual_findings(f"v {integrity[:-4]}") != []
+	)  # the scan does look at this shape without the exemption
+	assert residual_findings(text) == []
+	assert redact_text(text)[0] == text
+
+
+def test_sec4_integrity_exemption_is_exact():
+	# Wrong length: not an integrity hash, so the scan still looks at it.
+	odd = INTEGRITY_512[:-4]
+	assert residual_findings(f"v {odd}") != []

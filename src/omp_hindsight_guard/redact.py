@@ -29,6 +29,7 @@ import base64
 import binascii
 import functools
 import itertools
+import json
 import math
 import re
 from collections import Counter
@@ -147,6 +148,21 @@ def _notion_secret(_m, value):
 	return _has_digit(value) and any(c.isupper() for c in value)
 
 
+def _public_jwt_header(value):
+	"""A base64url segment that decodes to a JSON object naming only the algorithm, type or content type: the
+	header every token of a scheme shares, which says nothing secret."""
+	try:
+		raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+		header = json.loads(raw)
+	except (binascii.Error, ValueError):
+		return False
+	return isinstance(header, dict) and bool(header) and set(header) <= {"alg", "typ", "cty"}
+
+
+def _jwt_segment(_m, value):
+	return not _public_jwt_header(value)
+
+
 def _hex_secret(m, value):
 	# A 64-hex run is a SHA-256 checksum as often as a 256-bit key: only a name that says secret (or api) beside it
 	# makes it one. `sha256: <hex>`, `checksum=<hex>` and `image@sha256:<hex>` are left alone.
@@ -160,7 +176,8 @@ _NTFY_RESERVED = {"docs", "static", "app", "settings", "v1", "install", "publish
 
 
 def _ntfy_topic(_m, value):
-	return value.lower() not in _NTFY_RESERVED
+	# `ntfy.sh/docs` is a page of the service, not a topic; a list is a secret as soon as one entry is a topic.
+	return any(t.lower() not in _NTFY_RESERVED for t in value.split(","))
 
 
 def _aws_secret(_m, value):
@@ -289,7 +306,7 @@ _TOKEN_RULES: list[Rule] = [
 		None,
 	),
 	# A single base64url segment that starts like a JWT header or payload (a truncated or split token).
-	("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{40,}"), None),
+	("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{40,}"), _jwt_segment),
 	("clickup-token", re.compile(r"(?<![A-Za-z0-9_])pk_\d+_[A-Za-z0-9]{20,}"), None),
 	# Exactly 64 hex characters (git SHAs are 40, shorter hashes are left alone) beside a key, token, secret,
 	# password or api name, as an assignment or in prose ("the token is <hex>").
@@ -310,12 +327,23 @@ _TOKEN_RULES: list[Rule] = [
 		),
 		_aws_secret,
 	),
-	# ntfy topics are the only credential of a topic URL: replace the topic, keep the host.
+	# ntfy topics are the only credential of a topic URL: replace the topic(s), keep the host. A comma list
+	# (`a,b`) subscribes to several topics. Without a scheme the host must look like a host (a dot or a port), and
+	# must not follow a `/` or `@`, so paths such as `src/ntfy/client.py` are left alone.
 	(
 		"ntfy-topic",
 		re.compile(
 			r"(?i)(?<![A-Za-z0-9])https?://[A-Za-z0-9.\-]{0,100}ntfy[A-Za-z0-9.\-]{0,100}(?::\d{1,5})?/"
-			r"(?P<val>[A-Za-z0-9_\-]{1,64})(?![A-Za-z0-9_\-])"
+			r"(?P<val>[A-Za-z0-9_\-]+(?:,[A-Za-z0-9_\-]+)*)(?![A-Za-z0-9_\-])"
+		),
+		_ntfy_topic,
+	),
+	(
+		"ntfy-topic",
+		re.compile(
+			r"(?i)(?<![A-Za-z0-9.\-/@:])(?:[A-Za-z0-9\-]{1,100}\.){0,10}[A-Za-z0-9\-]{0,100}ntfy[A-Za-z0-9\-]{0,100}"
+			r"(?:(?:\.[A-Za-z0-9\-]{1,100}){1,10}(?::\d{1,5})?|:\d{1,5})/"
+			r"(?P<val>[A-Za-z0-9_\-]+(?:,[A-Za-z0-9_\-]+)*)(?![A-Za-z0-9_\-])"
 		),
 		_ntfy_topic,
 	),
@@ -540,14 +568,25 @@ def _entropy(s):
 	return -sum(c / n * math.log2(c / n) for c in Counter(s).values())
 
 
+# Subresource-integrity / npm lockfile hashes: `sha512-<88 base64>`, exact lengths only.
+_INTEGRITY = re.compile(
+	r"(?<![A-Za-z0-9+/_=\-])(?:sha256-[A-Za-z0-9+/]{43}=|sha384-[A-Za-z0-9+/]{64}|sha512-[A-Za-z0-9+/]{86}==)"
+	r"(?![A-Za-z0-9+/=])"
+)
+
+
 def residual_findings(text: str) -> list[tuple[str, int]]:
 	"""What still looks secret in (already redacted) text: a list of (kind, character offset)."""
 	found = []
+	# Integrity hashes are digests of public files; blank them (same length, so offsets hold) before scanning.
+	text = _INTEGRITY.sub(lambda m: "x" * len(m.group(0)), text)
 	for m in _RUN.finditer(text):
 		run = m.group(0)
 		if text.endswith("[REDACTED:", 0, m.start()):
 			continue
 		if (_HEX.fullmatch(run) and len(run) <= 64) or _UUID.fullmatch(run):
+			continue
+		if run.startswith("eyJ") and _public_jwt_header(run):
 			continue
 		# Names, paths, URLs, settings and cloud ids (SERVICE_ACTIVE=1, blog/13878/web-push, eipalloc-0c89…)
 		# are words or short/hex pieces between separators; a key has at least one long random-looking piece.
