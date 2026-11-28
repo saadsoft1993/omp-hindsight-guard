@@ -73,10 +73,24 @@ against whom, what it does not defend, and where each control lives and is teste
   would lose the directory that controls an intermediate symlink. `trustwalk.py` is the one implementation of that walk, shared by the configuration loader, the importer's overlay
   read, the shell hook helper, `backup.sh` and `outbox-check.sh`; it reads symlink targets exactly (no newline
   trimming), follows `..` the way the kernel does (from the real directory reached so far), and allows up to 40
-  links. On top of the mode bits it inspects **ACLs**: on macOS through `ls -le`, on Linux through the POSIX ACL
-  attribute. An ACL entry that lets another principal write to a checked directory or file makes it untrusted, and
-  so does one that lets another principal read a file that holds a secret (a key file, an overlay); deny entries are
-  harmless; an ACL that cannot be inspected is not trusted. A path that fails the walk is treated as unknown
+  links. On top of the mode bits it inspects **ACLs**: on macOS through `ls -lde`, on Linux through the POSIX ACL
+  extended attributes. What is enforced, exactly:
+  - An entry that lets another principal write to a checked directory or file makes the path untrusted, and so does
+    one that lets another principal read a file that holds a secret (a key file, an overlay). The principals that
+    count are everyone except the current user's own entry. Deny entries are harmless.
+  - **macOS inherited entries count like explicit ones.** `ls` prints `inherited` entries (copied from a parent when
+    the file was created) in the same list; they stay on a file after the parent's own ACL is removed, so the
+    parent can look clean while its children are open. Entries with `file_inherit`, `directory_inherit`,
+    `limit_inherit` or `only_inherit` are judged by their permissions, not skipped.
+  - **Nothing is skipped silently.** An ACL line that cannot be parsed, a permission or flag name this code does not
+    know, unexpected `ls` output, an unreadable or malformed POSIX ACL, or a tool that cannot run all make the path
+    untrusted.
+  - **Linux:** a named user or group with write (or, for a secret file, read) permission in the access ACL is
+    refused. A directory's *default* ACL (what a new file in it will start with) is checked like its access ACL. The
+    ACL mask is not applied, so an entry the mask would neutralise is still refused (conservative).
+  - Not covered: platforms other than macOS and Linux, and filesystems without ACL support report none. A file
+    system that stores ACLs this code cannot see is outside what the walk can prove.
+  A path that fails the walk is treated as unknown
   configuration (a notice and an unchanged launch, or a refusal with `OMP_HINDSIGHT_GUARD_ON_DOWN=block`) and the
   cache is not used.
 - The configuration directory, overlay directory and state directory are created 0700; overlays, `routes.tsv` and
@@ -295,9 +309,15 @@ it in Hindsight's configuration and in `keys/upstream.key` together, then restar
 - **Routing rows** have exactly one tab between two non-empty fields, no control character and valid UTF-8; a table
   that cannot be read completely is unknown configuration.
 - **Paths.** Every configuration, key, overlay, routing-table, state and backup path is walked lexically with lstat
-  (symlink targets read exactly, `..` followed like the kernel), with ACLs inspected, before it is used. What this
+  (symlink targets read exactly, `..` followed like the kernel), with ACLs inspected (including macOS inherited
+  entries and Linux default ACLs, and failing closed on anything unparseable), before it is used. What this
   guarantees: nobody outside the out-of-scope list in section 5 can redirect or alter such a path. Python and the
   helper can use a directory descriptor for the cache; the shell scripts use pathnames, which the ancestry rule
   makes safe against anyone who is not you or root.
+- **Overlays hold a bank token.** The importer's reader and the launcher both check the overlay file itself, not just
+  its directory, with secret-read protection: no ACL may let another principal write it (the URL could be
+  redirected) or read it, and the mode must be 0600. The reader opens the file without following a symlink, checks
+  its ACL by path, and then confirms that the pathname still reaches the object it opened (device and inode). The
+  launcher can only check by pathname, because omp opens the overlay itself afterwards.
 - **Backups.** A failed or invalid export prunes nothing. The first backup date is recorded once in `.first-run` so the
   deadline for a bank's first export does not move when retention prunes old dumps.

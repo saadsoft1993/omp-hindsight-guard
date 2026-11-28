@@ -16,7 +16,8 @@ you should use **one** of them.
 Both are thin: they call `omp-hindsight-guard-pick`, which reads `routes.tsv` (written by `omp-hindsight-guard
 overlays`; exactly one tab per row, anything else is a malformed entry), finds the longest root containing the current
 directory (symlinks resolved; `A-Z` folded to lower case and nothing else, the same code the importer uses), refuses
-any file or directory someone else could replace (symlinks, ACLs), and then:
+any file or directory someone else could replace (symlinks, ACLs, including inherited ones; the overlay, which holds
+the bank token, must also be unreadable to others), and then:
 
 - a valid routing table that places the folder **outside every bank**: run omp **unchanged**, including whatever
   `PI_CONFIG_FILES` you had set. With no routes file at all (or one with no usable entry) omp also runs unchanged

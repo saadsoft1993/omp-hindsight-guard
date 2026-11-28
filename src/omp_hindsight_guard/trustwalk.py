@@ -7,8 +7,12 @@ ones that hold a symlink and the ones a symlink leads into, must belong to you o
 group or other (a sticky directory such as /tmp is the exception); every symlink must belong to you or root. On top
 of the mode bits, access control lists are inspected where the platform has them (macOS: `ls -le`; Linux: the POSIX
 ACL extended attribute): an ACL entry that lets another principal write to a path (or read it, for a file that
-holds a secret) makes the path untrusted, deny entries are harmless, and an ACL that cannot be inspected is never
-"trusted". Standard library only: the scripts load this file by path.
+holds a secret) makes the path untrusted, whether the entry was set on the path itself or inherited from a parent
+(an inherited entry stays on a file after the parent's own ACL is removed). Deny entries are harmless. Nothing is
+skipped silently: an ACL entry this code cannot parse, a permission or flag name it does not know, an unexpected
+`ls` listing or an ACL that cannot be read all make the path untrusted. On Linux a directory's default ACL (what a
+new file inside it will get) is checked like its access ACL. Standard library only: the scripts load this file by
+path.
 
 Out of scope on purpose: root, and processes running as you. Either can change anything you can.
 """
@@ -39,7 +43,16 @@ ACL_WRITE = {
 	"add_subdirectory",
 }
 ACL_READ = {"read", "readattr", "readextattr", "readsecurity", "list"}
-_ACL_LINE = re.compile(r"^\s*\d+:\s+(\S+)\s+(allow|deny)\s+(.*?)\s*$")
+# Permissions that grant nothing worth refusing, and the inheritance flags `ls -e` prints in the same list.
+ACL_HARMLESS = {"execute", "search"}
+ACL_FLAGS = {"file_inherit", "directory_inherit", "limit_inherit", "only_inherit"}
+_ACL_KNOWN = ACL_WRITE | ACL_READ | ACL_HARMLESS | ACL_FLAGS
+# `0: user:name allow read,write` and `1: group:everyone inherited allow add_file,file_inherit`. The principal may
+# contain spaces ("user:Jane Doe"); the permission list may not.
+_ACL_LINE = re.compile(
+	r"^\s*\d+:\s+(?P<who>\S.*?)\s+(?:inherited\s+)?(?P<verdict>allow|deny)\s+(?P<perms>[a-z_]+(?:,[a-z_]+)*)\s*$"
+)
+_ACL_ANY = re.compile(r"^\s*\d+:")
 _ENTRY_LINE = re.compile(r"^[-dlbcpsw?][-rwxsStTl]{9}[@+.: ]?\s")
 
 
@@ -91,42 +104,69 @@ def _acl_entries_macos(paths: list[str]) -> dict[str, list[tuple[str, str, set[s
 				raise TrustError("cannot inspect ACLs (unexpected ls output)")
 			seen += 1
 			continue
+		if not line.strip():
+			continue
+		if current is None or not _ACL_ANY.match(line):
+			raise TrustError("cannot inspect ACLs (unexpected ls output)")
 		match = _ACL_LINE.match(line)
-		if match and current is not None:
-			found.setdefault(current, []).append(
-				(match.group(1), match.group(2), {p.strip() for p in match.group(3).split(",") if p.strip()})
+		if (
+			match is None or "inherited" in match.group("who").split()
+		):  # an entry that cannot be read cannot be judged
+			raise TrustError(f"{current} has an ACL entry that cannot be parsed")
+		perms = set(match.group("perms").split(","))
+		if not perms <= _ACL_KNOWN:
+			raise TrustError(
+				f"{current} has an ACL entry with an unknown permission ({', '.join(sorted(perms - _ACL_KNOWN))})"
 			)
+		found.setdefault(current, []).append((match.group("who"), match.group("verdict"), perms))
 	if seen != len(set(paths)):
 		raise TrustError("cannot inspect ACLs (unexpected ls output)")
 	return found
 
 
+_POSIX_TAGS = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20}  # user_obj, user, group_obj, group, mask, other
+
+
+def _posix_acl(path: str, name: str, owner: int, secret: bool, what: str) -> str | None:
+	"""A problem in one POSIX ACL attribute (`name`) of `path`, or None. A malformed attribute is untrusted."""
+	try:
+		raw = os.getxattr(path, name, follow_symlinks=False)
+	except OSError as err:
+		raise TrustError(f"cannot read the ACL of {path} ({err.strerror})") from None
+	if len(raw) < 4 or (len(raw) - 4) % 8 or int.from_bytes(raw[:4], "little") != 2:
+		raise TrustError(f"the ACL of {path} cannot be parsed")
+	for offset in range(4, len(raw), 8):
+		tag = int.from_bytes(raw[offset : offset + 2], "little")
+		perm = int.from_bytes(raw[offset + 2 : offset + 4], "little")
+		who = int.from_bytes(raw[offset + 4 : offset + 8], "little")
+		if tag not in _POSIX_TAGS:
+			raise TrustError(f"the ACL of {path} has an unknown entry")
+		if tag == 0x02 and who == owner:  # the owner's own named entry
+			continue
+		if tag in (0x02, 0x08):  # a named user or a named group
+			if perm & 0x02:
+				return f"{path} has {what} that lets another user or group write to it"
+			if secret and perm & 0x04:
+				return f"{path} has {what} that lets another user or group read it"
+	return None
+
+
 def _acl_linux(path: str, secret: bool) -> str | None:
-	"""A problem found in the POSIX ACL extended attribute of `path`, or None."""
+	"""A problem found in the POSIX ACL extended attributes of `path`, or None: its access ACL and, for a directory,
+	its default ACL (what every file created in it will start with)."""
 	try:
 		names = os.listxattr(path, follow_symlinks=False)
 	except OSError as err:
 		if err.errno in (95, 61, 38):  # ENOTSUP, ENODATA, ENOSYS: no ACLs on this filesystem
 			return None
 		raise TrustError(f"cannot inspect ACLs of {path} ({err.strerror})") from None
-	if "system.posix_acl_access" not in names:
-		return None
-	try:
-		raw = os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
-	except OSError as err:
-		raise TrustError(f"cannot read the ACL of {path} ({err.strerror})") from None
 	owner = os.lstat(path).st_uid
-	for offset in range(4, len(raw) - 7, 8):
-		tag = int.from_bytes(raw[offset : offset + 2], "little")
-		perm = int.from_bytes(raw[offset + 2 : offset + 4], "little")
-		who = int.from_bytes(raw[offset + 4 : offset + 8], "little")
-		if tag == 0x02 and who == owner:  # the owner's own named entry
-			continue
-		if tag in (0x02, 0x08):  # a named user or a named group
-			if perm & 0x02:
-				return f"{path} has an ACL entry that lets another user or group write to it"
-			if secret and perm & 0x04:
-				return f"{path} has an ACL entry that lets another user or group read it"
+	if "system.posix_acl_access" in names:
+		problem = _posix_acl(path, "system.posix_acl_access", owner, secret, "an ACL entry")
+		if problem:
+			return problem
+	if "system.posix_acl_default" in names:
+		return _posix_acl(path, "system.posix_acl_default", owner, False, "a default ACL entry")
 	return None
 
 

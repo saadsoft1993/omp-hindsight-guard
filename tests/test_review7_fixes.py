@@ -1,0 +1,373 @@
+# ruff: noqa: F811
+"""Fifth verification pass: ACL entries that macOS (and Linux) attach to a path by inheritance (W1), the ACL of an
+overlay file itself in the importer and the launcher (W2) and the backup directory's ancestry (W3). Each failed
+before its fix. The macOS tests use real `chmod +a` on temporary directories; the parser tests feed `ls -lde` and
+getxattr data that was captured or built by hand, so they run everywhere."""
+
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from omp_hindsight_guard import config as cfg
+from omp_hindsight_guard import overlays as ov
+from omp_hindsight_guard import trustwalk
+from tests.test_hook import overlay_args
+from tests.test_review3_hooks import launch, runner, world  # noqa: F401
+from tests.test_scripts import rig, run_backup  # noqa: F401
+
+CHMOD = "/bin/chmod"
+DARWIN = sys.platform == "darwin"
+mac_only = pytest.mark.skipif(not DARWIN, reason="needs macOS ACLs (chmod +a)")
+
+# What the verify5 probes granted: everything an ACE can say about writing, replacing or reading, inheritable.
+EVERYTHING = "list,add_file,search,add_subdirectory,delete_child,writeattr,writeextattr,writesecurity,read"
+BOTH_INHERIT = "file_inherit,directory_inherit"
+
+
+def acl(path, entry):
+	subprocess.run([CHMOD, "+a", entry, str(path)], check=True)
+
+
+def drop_acl(path):
+	subprocess.run([CHMOD, "-N", str(path)], check=True)
+
+
+def inheritable(parent, perms):
+	"""A 0700 directory whose ACL hands `perms` to everybody on whatever is created below it."""
+	parent.mkdir(mode=0o700)
+	acl(parent, f"everyone allow {perms},{BOTH_INHERIT}")
+	return parent
+
+
+def write_json_setup(config_dir):
+	"""banks.json plus two key files, written by hand (make_setup would load, and so refuse, the result)."""
+	import json
+
+	keys = config_dir / "keys"
+	keys.mkdir(parents=True)
+	keys.chmod(0o700)
+	for name in ("upstream", "alpha"):
+		(keys / f"{name}.key").write_text(f"{name}-" + "k" * 40 + "\n")
+		(keys / f"{name}.key").chmod(0o600)
+	data = {
+		"version": 1,
+		"proxy": {"upstream_key_file": "keys/upstream.key"},
+		"banks": {"alpha": {"key_file": "keys/alpha.key", "roots": ["~/a"]}},
+	}
+	path = config_dir / "banks.json"
+	path.write_text(json.dumps(data))
+	path.chmod(0o600)
+	return path
+
+
+OVERLAY = "hindsight:\n  apiUrl: http://127.0.0.1:9\n  apiToken: " + "t" * 24 + "\n  bankId: alpha\n"
+
+
+def overlay_file(directory, name="alpha.yml"):
+	path = directory / name
+	path.write_text(OVERLAY)
+	path.chmod(0o600)
+	return path
+
+
+# --- W1: inherited entries, after the parent's own ACL has been removed -------------------------------------------
+
+
+@mac_only
+def test_w1_inherited_write_acl_on_banks_json_makes_the_loader_refuse(tmp_path):
+	parent = inheritable(tmp_path / "parent", "write,read,delete,add_file,add_subdirectory,delete_child")
+	path = write_json_setup(parent / "cfg")
+	drop_acl(parent)  # the parent looks clean again; its children keep what they inherited
+	listing = subprocess.run(["/bin/ls", "-led", str(path)], capture_output=True, text=True).stdout
+	assert "inherited" in listing  # the fixture really is the verify5 layout
+	with pytest.raises(cfg.ConfigError, match="ACL"):
+		cfg.load_config(path)
+
+
+@mac_only
+def test_w1_inherited_read_acl_on_a_key_file_is_refused(tmp_path):
+	parent = inheritable(tmp_path / "parent", "read")
+	path = write_json_setup(parent / "cfg")
+	key = path.parent / "keys" / "alpha.key"
+	drop_acl(parent)
+	assert "inherited" in subprocess.run(["/bin/ls", "-led", str(key)], capture_output=True, text=True).stdout
+	with pytest.raises(cfg.ConfigError, match="ACL"):
+		cfg.read_key(key, "t")
+
+
+@mac_only
+def test_w1_an_inherited_directory_grant_makes_every_path_below_untrusted(tmp_path):
+	parent = inheritable(tmp_path / "parent", "add_file,add_subdirectory,delete_child")
+	child = parent / "child"
+	child.mkdir()
+	(child / "f").write_text("x")
+	(child / "f").chmod(0o600)
+	drop_acl(parent)
+	with pytest.raises(trustwalk.TrustError, match="ACL"):
+		trustwalk.check_path(child / "f")
+
+
+@mac_only
+def test_w1_a_deny_only_inheritable_acl_is_harmless(tmp_path):
+	parent = tmp_path / "parent"
+	parent.mkdir(mode=0o700)
+	acl(parent, f"everyone deny chown,{BOTH_INHERIT}")  # a deny that leaves the owner able to work
+	(parent / "f").write_text("x")
+	(parent / "f").chmod(0o600)
+	trustwalk.check_path(parent / "f", secret=True)
+
+
+@mac_only
+@pytest.mark.parametrize("flag", ["only_inherit", "limit_inherit,only_inherit", "file_inherit,limit_inherit"])
+def test_w1_inheritance_flags_do_not_hide_a_grant(tmp_path, flag):
+	parent = tmp_path / "parent"
+	parent.mkdir(mode=0o700)
+	acl(parent, f"group:everyone allow add_file,delete_child,{flag}")
+	with pytest.raises(trustwalk.TrustError, match="ACL"):
+		trustwalk.check_path(parent)
+
+
+def listing(*lines):
+	return SimpleNamespace(returncode=0, stdout="\n".join(lines) + "\n")
+
+
+def ls_stub(monkeypatch, *lines):
+	monkeypatch.setattr(trustwalk, "_run", lambda *a, **k: listing(*lines))
+
+
+HEADER = "drwx------+ 3 me  staff  96 Nov 29 00:29 /x/p"
+
+
+def test_w1_the_inherited_entry_syntax_is_parsed(monkeypatch):
+	ls_stub(
+		monkeypatch,
+		HEADER,
+		" 0: group:everyone inherited allow write",
+		" 1: group:everyone inherited allow add_file,file_inherit,directory_inherit",
+		" 2: user:me allow read",
+		" 3: user:Jane Doe inherited deny delete,limit_inherit",
+	)
+	found = trustwalk._acl_entries_macos(["/x/p"])
+	assert found["/x/p"] == [
+		("group:everyone", "allow", {"write"}),
+		("group:everyone", "allow", {"add_file", "file_inherit", "directory_inherit"}),
+		("user:me", "allow", {"read"}),
+		("user:Jane Doe", "deny", {"delete", "limit_inherit"}),
+	]
+
+
+@pytest.mark.parametrize(
+	"line",
+	[
+		" 0: group:everyone allow write,teleport",  # a permission this code has never heard of
+		" 0: group:everyone allow",  # no permissions
+		" 0: group:everyone maybe write",  # neither allow nor deny
+		" 0: group:everyone inherited inherited allow write",
+		" 0 group:everyone allow write",  # no colon after the index
+		" 0: allow write",
+		" 0: group:everyone allow write extra",
+	],
+)
+def test_w1_an_acl_line_that_does_not_parse_marks_the_path_untrusted(monkeypatch, line):
+	ls_stub(monkeypatch, HEADER, line)
+	with pytest.raises(trustwalk.TrustError):
+		trustwalk._acl_entries_macos(["/x/p"])
+
+
+def test_w1_unexpected_ls_output_is_untrusted(monkeypatch):
+	ls_stub(monkeypatch, HEADER, "somebody else's line")
+	with pytest.raises(trustwalk.TrustError):
+		trustwalk._acl_entries_macos(["/x/p"])
+	ls_stub(monkeypatch, "an ACL line before any entry: 0: group:everyone allow write", HEADER)
+	with pytest.raises(trustwalk.TrustError):
+		trustwalk._acl_entries_macos(["/x/p"])
+
+
+@pytest.mark.parametrize(
+	("line", "secret", "bad"),
+	[
+		(" 0: group:everyone inherited allow write", False, True),
+		(" 0: group:everyone inherited allow add_file,file_inherit,directory_inherit", False, True),
+		(" 0: group:everyone allow delete_child,only_inherit", False, True),
+		(" 0: group:everyone inherited allow read", False, False),  # not a secret: reading is fine
+		(" 0: group:everyone inherited allow read", True, True),
+		(" 0: group:everyone inherited allow readextattr,limit_inherit", True, True),
+		(" 0: user:me inherited allow write,read", True, False),  # the owner's own entry
+		(" 0: group:everyone inherited deny write,read", True, False),
+		(" 0: group:everyone inherited allow execute,search,file_inherit", True, False),
+	],
+)
+def test_w1_inherited_grants_count_exactly_like_explicit_ones(monkeypatch, line, secret, bad):
+	monkeypatch.setattr(sys, "platform", "darwin")
+	monkeypatch.setattr(trustwalk.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="me"))
+	ls_stub(monkeypatch, HEADER, line)
+	problem = trustwalk._acl_problem([], "/x/p", secret)
+	assert (problem is not None) == bad, line
+	explicit = line.replace(" inherited", "")
+	ls_stub(monkeypatch, HEADER, explicit)
+	assert (trustwalk._acl_problem([], "/x/p", secret) is not None) == bad  # same verdict without the word
+
+
+def posix_acl(*items):
+	import struct
+
+	return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *item) for item in items)
+
+
+BASE = [(0x01, 6, 0xFFFFFFFF), (0x04, 0, 0xFFFFFFFF), (0x20, 0, 0xFFFFFFFF)]
+
+
+def xattrs(monkeypatch, **attrs):
+	"""Pretend `path` carries these POSIX ACL attributes (access=, default=: raw bytes)."""
+	table = {f"system.posix_acl_{name}": raw for name, raw in attrs.items()}
+	monkeypatch.setattr(os, "listxattr", lambda p, follow_symlinks=True: list(table), raising=False)
+	monkeypatch.setattr(os, "getxattr", lambda p, n, follow_symlinks=True: table[n], raising=False)
+
+
+def test_w1_a_linux_default_acl_that_lets_another_user_write_is_untrusted(monkeypatch, tmp_path):
+	directory = tmp_path / "d"
+	directory.mkdir()
+	xattrs(monkeypatch, default=posix_acl(*BASE, (0x02, 2, 12345), (0x10, 7, 0xFFFFFFFF)))
+	assert "default ACL" in trustwalk._acl_linux(str(directory), False)
+	xattrs(monkeypatch, default=posix_acl(*BASE, (0x08, 7, 12345)))
+	assert trustwalk._acl_linux(str(directory), False) is not None
+	xattrs(monkeypatch, default=posix_acl(*BASE, (0x02, 4, 12345)))  # read only: nothing to replace
+	assert trustwalk._acl_linux(str(directory), False) is None
+	xattrs(monkeypatch, access=posix_acl(*BASE), default=posix_acl(*BASE))
+	assert trustwalk._acl_linux(str(directory), False) is None
+
+
+@pytest.mark.parametrize(
+	"raw",
+	[
+		b"",
+		b"\x02\x00\x00",  # shorter than the header
+		posix_acl(*BASE)[:-3],  # an entry cut short
+		b"\x01\x00\x00\x00" + posix_acl(*BASE)[4:],  # a version other than 2
+		posix_acl(*BASE, (0x40, 6, 12345)),  # a tag this code does not know
+	],
+)
+@pytest.mark.parametrize("name", ["access", "default"])
+def test_w1_a_posix_acl_that_cannot_be_parsed_is_untrusted(monkeypatch, tmp_path, raw, name):
+	path = tmp_path / "d"
+	path.mkdir()
+	xattrs(monkeypatch, **{name: raw})
+	with pytest.raises(trustwalk.TrustError):
+		trustwalk._acl_linux(str(path), False)
+
+
+# --- W2: the overlay's own ACL, for the importer's reader and for the launcher -------------------------------------
+
+
+def test_w2_a_clean_overlay_is_still_read(tmp_path):
+	directory = tmp_path / "ov"
+	directory.mkdir(mode=0o700)
+	read = ov.read_overlay(overlay_file(directory))
+	assert (read.url, read.bank) == ("http://127.0.0.1:9", "alpha")
+
+
+@mac_only
+@pytest.mark.parametrize("what", ["read", "write"])
+def test_w2_the_importer_reader_refuses_an_overlay_with_an_explicit_acl(tmp_path, what):
+	directory = tmp_path / "ov"
+	directory.mkdir(mode=0o700)
+	path = overlay_file(directory)
+	acl(path, f"everyone allow {what}")
+	with pytest.raises(ValueError, match="ACL"):
+		ov.read_overlay(path)
+	assert ov.overlay_bank(path) is None  # and the helper built on it says "unusable"
+
+
+@mac_only
+@pytest.mark.parametrize("what", ["read", "write"])
+def test_w2_the_importer_reader_refuses_an_overlay_with_an_inherited_acl(tmp_path, what):
+	directory = inheritable(tmp_path / "ov", what)
+	path = overlay_file(directory)
+	drop_acl(directory)
+	assert (
+		"inherited" in subprocess.run(["/bin/ls", "-led", str(path)], capture_output=True, text=True).stdout
+	)
+	with pytest.raises(ValueError, match="ACL"):
+		ov.read_overlay(path)
+
+
+@mac_only
+def test_w2_the_reader_refuses_an_overlay_swapped_after_it_was_opened(tmp_path, monkeypatch):
+	directory = tmp_path / "ov"
+	directory.mkdir(mode=0o700)
+	path = overlay_file(directory)
+	real = ov.check_ancestor
+
+	def swap(p, what, **kw):
+		real(p, what, **kw)
+		os.replace(overlay_file(directory, "other.yml"), path)  # a different file under the same pathname
+
+	monkeypatch.setattr(ov, "check_ancestor", swap)
+	with pytest.raises(ValueError, match="replaced"):
+		ov.read_overlay(path)
+
+
+@mac_only
+@pytest.mark.parametrize("what", ["read", "write"])
+def test_w2_the_launcher_ignores_an_overlay_with_an_explicit_acl(runner, world, what):
+	(world["overlays"] / "beta.yml").chmod(0o600)
+	acl(world["overlays"] / "beta.yml", f"everyone allow {what}")
+	proc, _ = launch(runner, world, world["home"] / "work/beta-site")
+	assert "ACL" in proc.stderr and proc.stdout.splitlines()[0] == "argv:"
+
+
+@mac_only
+@pytest.mark.parametrize("what", ["read", "write"])
+def test_w2_the_launcher_ignores_an_overlay_with_an_inherited_acl(runner, world, what):
+	directory = world["overlays"]
+	acl(directory, f"everyone allow {what},file_inherit")
+	body = (directory / "beta.yml").read_text()
+	(directory / "beta.yml").unlink()
+	(directory / "beta.yml").write_text(body)  # created now, so it inherits
+	(directory / "beta.yml").chmod(0o600)
+	drop_acl(directory)
+	proc, _ = launch(runner, world, world["home"] / "work/beta-site")
+	assert "ACL" in proc.stderr and proc.stdout.splitlines()[0] == "argv:"
+
+
+def test_w2_a_private_overlay_is_still_used_by_the_launcher(runner, world):
+	(world["overlays"] / "beta.yml").chmod(0o600)
+	proc, _ = launch(runner, world, world["home"] / "work/beta-site")
+	assert proc.stdout.splitlines()[0] == overlay_args(world, "beta")
+
+
+def test_w2_the_launcher_treats_an_overlay_as_a_secret(runner, world):
+	"""A token-bearing overlay readable by group or other is refused (the launcher used to ask only for no write)."""
+	(world["overlays"] / "beta.yml").chmod(0o644)
+	proc, _ = launch(runner, world, world["home"] / "work/beta-site")
+	assert "accessible to group or other" in proc.stderr and proc.stdout.splitlines()[0] == "argv:"
+
+
+# --- W3: the backup directory below an inherited writable ancestor -------------------------------------------------
+
+
+@mac_only
+def test_w3_backup_refuses_before_creating_anything_below_an_inherited_writable_ancestor(rig, tmp_path):
+	shared = inheritable(tmp_path / "shared", "add_file,add_subdirectory,delete_child")
+	middle = shared / "middle"
+	middle.mkdir()  # inherits the grant
+	drop_acl(shared)
+	target = middle / "backups"
+	done = run_backup(rig, HINDSIGHT_BACKUP_DIR=str(target))
+	assert done.returncode == 1 and "not in a trusted location" in done.stderr
+	assert not target.exists()  # nothing created
+	assert not rig["log"].exists()  # no dump tool, no export
+
+
+@mac_only
+def test_w3_backup_refuses_an_existing_directory_that_carries_an_inherited_grant(rig, tmp_path):
+	shared = inheritable(tmp_path / "shared", "add_file,add_subdirectory,delete_child")
+	target = shared / "backups"
+	target.mkdir()
+	drop_acl(shared)
+	done = run_backup(rig, HINDSIGHT_BACKUP_DIR=str(target))
+	assert done.returncode == 1 and "not in a trusted location" in done.stderr
+	assert not rig["log"].exists()

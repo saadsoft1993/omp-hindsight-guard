@@ -195,6 +195,10 @@ Uninstalling keeps your data; purging removes it. Do them in this order.
 - The proxy forwards a fixed list of routes written for omp's use of Hindsight. After upgrading omp or
   Hindsight, run `doctor` and watch the proxy log for unexpected `404`s; a feature that needs another route is
   refused rather than passed through. The checklist is in [`docs/server-setup.md`](docs/server-setup.md).
+- Key files, `banks.json` and overlays are refused when another user or group can change them or (for keys and
+  overlays) read them, by mode bits or by ACL. macOS inherited ACL entries and Linux default ACLs are counted, and an
+  ACL this tool cannot parse is treated as unsafe. Other platforms and filesystems without ACLs are checked by mode
+  only.
 - Same-user processes on the machine can read the key files and overlays. The proxy protects the server and the
   banks from each other; it does not protect secrets from other programs running as you.
 - The threat model, including what an attacker who can run code as your user can still do, is in

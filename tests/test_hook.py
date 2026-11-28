@@ -84,6 +84,9 @@ def world(tmp_path):
 	overlays.mkdir()
 	for bank in ("alpha", "beta"):
 		(overlays / f"{bank}.yml").write_text("memory:\n  backend: hindsight\n")
+		(overlays / f"{bank}.yml").chmod(
+			0o600
+		)  # real overlays hold the bank token, so the launcher wants 0600
 	routes = overlays / "routes.tsv"
 	routes.write_text(routing.routes_table(parse_config(BANKS_JSON, tmp_path / "banks.json")))
 	bin_dir = tmp_path / "bin"
@@ -224,6 +227,7 @@ def test_roots_with_spaces_and_absolute_roots(runner, world, tmp_path):
 	absolute = tmp_path / "abs root" / "deep"
 	absolute.mkdir(parents=True)
 	(world["overlays"] / "gamma.yml").write_text("memory:\n  backend: hindsight\n")
+	(world["overlays"] / "gamma.yml").chmod(0o600)
 	world["routes"].write_text(f"alpha\t~/my work/proj one\ngamma\t{tmp_path / 'abs root'}\n")
 	assert run(runner, world, spaced)[0] == overlay_args(world, "alpha")
 	assert run(runner, world, absolute)[0] == overlay_args(world, "gamma")
@@ -234,6 +238,7 @@ def test_many_banks(runner, world):
 	for i in range(8):
 		(world["home"] / f"many/{i}/sub").mkdir(parents=True)
 		(world["overlays"] / f"bank{i}.yml").write_text("memory:\n  backend: hindsight\n")
+		(world["overlays"] / f"bank{i}.yml").chmod(0o600)
 		lines.append(f"bank{i}\t~/many/{i}\n")
 	world["routes"].write_text("".join(lines))
 	for i in (0, 3, 7):
@@ -538,6 +543,7 @@ def test_f1_block_mode_leaves_other_folders_and_a_healthy_proxy_alone(runner, wo
 
 def test_f7_two_banks_with_equally_long_roots_select_nothing(runner, world):
 	(world["overlays"] / "gamma.yml").write_text("memory:\n  backend: hindsight\n")
+	(world["overlays"] / "gamma.yml").chmod(0o600)
 	world["routes"].write_text("alpha\t~/work/tools\ngamma\t~/work/../work/tools\n")
 	proc, _ = launch(runner, world, world["home"] / "work/tools")
 	assert proc.stdout.splitlines()[0] == "argv:"  # no overlay for either bank

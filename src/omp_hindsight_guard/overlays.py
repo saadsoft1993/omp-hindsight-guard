@@ -161,8 +161,9 @@ class Overlay(NamedTuple):
 
 
 def read_overlay(path: Path) -> Overlay:
-	"""URL, token and bank id from ONE validated read: a regular file owned by this user, 0600, not a symlink.
-	The caller never reopens the path, so what was validated is what is used."""
+	"""URL, token and bank id from ONE validated read: a regular file owned by this user, 0600, not a symlink, whose
+	ACL (and every directory above it) lets no one else write or read it. The caller never reopens the path, so what
+	was validated is what is used."""
 	yaml = require_yaml()
 	check_ancestor(
 		Path(path).parent, f"{path}"
@@ -176,6 +177,15 @@ def read_overlay(path: Path) -> Overlay:
 			raise ValueError(f"{path}: not owned by the current user")
 		if st.st_mode & 0o077:
 			raise ValueError(f"{path}: mode {st.st_mode & 0o777:o}, must be 0600")
+		# The overlay holds the bank's token: no ACL may let anyone else write it (the URL could be redirected) or
+		# read it. The walk is by path, so it also proves that this pathname still reaches the object just opened.
+		check_ancestor(path, f"{path}", secret=True)
+		try:
+			now = os.lstat(path)
+		except OSError:
+			raise ValueError(f"{path}: replaced while it was being read") from None
+		if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+			raise ValueError(f"{path}: replaced while it was being read")
 		text = fh.read()
 	try:
 		data = yaml.safe_load(text)

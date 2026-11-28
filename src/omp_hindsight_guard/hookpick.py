@@ -251,7 +251,7 @@ def decide() -> str:
 	if not overlay.exists() or not os.access(overlay, os.R_OK):
 		degraded(f"no overlay for bank {bank} (run omp-hindsight-guard overlays)")
 		return ""
-	problem = trusted(overlay, f"overlay for bank {bank}")
+	problem = trusted(overlay, f"overlay for bank {bank}", secret=True)  # it holds the bank token
 	if problem:
 		degraded(problem)
 		return ""

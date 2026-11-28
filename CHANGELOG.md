@@ -18,6 +18,14 @@ may change configuration or behaviour, and the change is listed here.
   are kept; no write is refused for an unlabelled one.
 - Residual scan: `sha256-`, `sha384-` and `sha512-` integrity hashes (npm lockfiles) and public JWT headers are not
   findings.
+- Security (ACLs): macOS inherited ACL entries (`inherited allow ...`, with the `file_inherit`, `directory_inherit`,
+  `limit_inherit` and `only_inherit` flags) are now judged like explicit ones; they were silently ignored, so a
+  configuration, key, overlay or backup path could pass while another principal could change or read it. Any ACL line,
+  permission name or POSIX ACL that cannot be parsed makes the path untrusted, and a Linux directory's default ACL is
+  checked. The importer's overlay reader now checks the overlay's own ACL with secret-read protection (it checked
+  only the directory) and confirms the pathname still reaches the opened file, and the launcher treats an overlay as
+  a secret (unreadable by group, other or ACL). `backup.sh` refuses, before creating anything or calling a dump
+  tool, when an ancestor carries an inherited writable ACL.
 - Proxy: after redaction the residual scan runs on every write body. A body that still looks secret is answered
   `422` and is not forwarded or stored (the proxy's form of quarantine). Share-link prefixes in
   `import.allow_link_prefixes` are ignored by this scan, as they are by the import's own.
