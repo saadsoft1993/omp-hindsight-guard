@@ -683,3 +683,67 @@ def test_sec4_integrity_exemption_is_exact():
 	# Wrong length: not an integrity hash, so the scan still looks at it.
 	odd = INTEGRITY_512[:-4]
 	assert residual_findings(f"v {odd}") != []
+
+
+# --- ntfy: websocket URLs and the command line ---------------------------------------------------------------------
+
+TOPIC = "alerts-" + "q7zk" * 3
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		f"wss://ntfy.sh/{TOPIC}/ws",
+		f"ws://ntfy.example.org:8080/{TOPIC}/ws",
+		f"WSS://my-ntfy-box/{TOPIC}/json",
+		f"curl -s https://ntfy.sh/{TOPIC}/sse",
+	],
+)
+def test_sec5_ntfy_websocket_urls_lose_their_topic(text):
+	out, counts = redact_text(text)
+	assert TOPIC not in out and counts["ntfy-topic"] == 1
+	assert out.split("//")[1].split("/")[0] == text.split("//")[1].split("/")[0]  # the host is kept
+
+
+@pytest.mark.parametrize(
+	"command",
+	[
+		f"ntfy publish {TOPIC} hello",
+		f"ntfy pub {TOPIC}",
+		f"ntfy subscribe {TOPIC}",
+		f"ntfy sub {TOPIC}",
+		f"ntfy sub --poll {TOPIC}",
+		f"ntfy sub -p {TOPIC}",  # -p is a switch when subscribing
+		f"ntfy sub --since=all {TOPIC}",
+		f"ntfy sub --since 10m {TOPIC}",
+		f'ntfy publish --title "disk is full" --priority high {TOPIC} "see the log"',
+		f"ntfy pub -p 5 -T warning,skull {TOPIC} msg",  # -p takes a value when publishing
+		f"ntfy publish -u user:pass {TOPIC} hello",
+		f"ntfy subscribe {TOPIC},other-{TOPIC}",
+		f"NTFY Publish {TOPIC} hi",
+		f"echo hi | ntfy publish {TOPIC}",
+	],
+)
+def test_sec5_ntfy_command_line_topics_are_redacted(command):
+	out, counts = redact_text(command)
+	assert TOPIC not in out and counts["ntfy-topic"] == 1, out
+
+
+def test_sec5_ntfy_command_line_keeps_the_rest_of_the_command():
+	out, _ = redact_text(f'ntfy pub -p 5 --title "hi there" {TOPIC} message')
+	assert out == 'ntfy pub -p 5 --title "hi there" [REDACTED:ntfy-topic] message'
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"use ntfy subscribe to listen for alerts",
+		"ntfy publish --help",
+		"run ntfy to publish messages",
+		"the ntfy subscribe command",
+		"src/ntfy publish.py",
+		"ntfy publishing is easy",
+	],
+)
+def test_sec5_ntfy_prose_stays(text):
+	assert redact_text(text)[0] == text

@@ -219,6 +219,45 @@ def _hex_secret(m, value):
 
 
 _NTFY_RESERVED = {"docs", "static", "app", "settings", "v1", "install", "publish", "subscribe", "config"}
+# Words that follow `ntfy subscribe` in a sentence, not topics.
+_NTFY_PROSE = {
+	"to",
+	"and",
+	"or",
+	"the",
+	"for",
+	"with",
+	"is",
+	"a",
+	"an",
+	"in",
+	"on",
+	"from",
+	"then",
+	"command",
+}
+
+
+def _ntfy_cli_topic(m, value):
+	return _ntfy_topic(m, value) and value.lower() not in _NTFY_PROSE
+
+
+_NTFY_VALUE_FLAGS_PUBLISH = (
+	"t|title|m|message|p|priority|T|tags|D|delay|at|in|click|i|icon|a|attach|f|filename|e|email|call|u|user|c|config"
+	"|H|header|A|actions|C|cache|wait-pid|P|wait-cmd|W|token"
+)
+# `-p` is --poll (a switch) when subscribing, and `--since`, `--from-config` and friends take a value.
+_NTFY_VALUE_FLAGS_SUBSCRIBE = "u|user|c|config|H|header|since|C|from-config|token|P|wait-pid"
+_NTFY_ARG = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)"""
+
+
+def _ntfy_cli(commands, valued):
+	"""`ntfy <command> [flags] <topic>`: the topic is the first word that is not a flag or a flag's value."""
+	flags = rf"(?:[ \t]+(?:-{{1,2}}(?:{valued})(?:=|[ \t]+){_NTFY_ARG}|-{{1,2}}[A-Za-z][A-Za-z0-9\-]*(?:={_NTFY_ARG})?))*"
+	return re.compile(
+		rf"(?i)(?<![A-Za-z0-9_.\-/@])ntfy[ \t]+(?:{'|'.join(commands)}){flags}[ \t]+"
+		r"(?P<val>[A-Za-z0-9_][A-Za-z0-9_\-]*(?:,[A-Za-z0-9_\-]+)*)(?![A-Za-z0-9_.\-/:@])"
+	)
 
 
 def _ntfy_topic(_m, value):
@@ -376,10 +415,22 @@ _TOKEN_RULES: list[Rule] = [
 	# ntfy topics are the only credential of a topic URL: replace the topic(s), keep the host. A comma list
 	# (`a,b`) subscribes to several topics. Without a scheme the host must look like a host (a dot or a port), and
 	# must not follow a `/` or `@`, so paths such as `src/ntfy/client.py` are left alone.
+	# The command line: `ntfy publish [flags] <topic> ...` and `ntfy subscribe [flags] <topic>`. Flags that take a
+	# value are skipped with their value, so `--title "x"` is not taken for the topic.
+	(
+		"ntfy-topic",
+		_ntfy_cli(("pub", "publish", "send", "trigger"), _NTFY_VALUE_FLAGS_PUBLISH),
+		_ntfy_cli_topic,
+	),
+	(
+		"ntfy-topic",
+		_ntfy_cli(("sub", "subscribe"), _NTFY_VALUE_FLAGS_SUBSCRIBE),
+		_ntfy_cli_topic,
+	),
 	(
 		"ntfy-topic",
 		re.compile(
-			r"(?i)(?<![A-Za-z0-9])https?://[A-Za-z0-9.\-]{0,100}ntfy[A-Za-z0-9.\-]{0,100}(?::\d{1,5})?/"
+			r"(?i)(?<![A-Za-z0-9])(?:https?|wss?)://[A-Za-z0-9.\-]{0,100}ntfy[A-Za-z0-9.\-]{0,100}(?::\d{1,5})?/"
 			r"(?P<val>[A-Za-z0-9_\-]+(?:,[A-Za-z0-9_\-]+)*)(?![A-Za-z0-9_\-])"
 		),
 		_ntfy_topic,

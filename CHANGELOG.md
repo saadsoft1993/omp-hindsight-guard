@@ -11,7 +11,8 @@ may change configuration or behaviour, and the change is listed here.
   redacted), 64-hex secrets (only beside a key, token, secret, password
   or api name; `sha256:` digests, checksums and git SHAs are left alone), AWS secret access keys named
   `aws_secret_access_key` / `SecretAccessKey`, and ntfy topics in URLs, with or without a scheme, any length and
-  comma lists (the topics are replaced, the host kept).
+  comma lists (the topics are replaced, the host kept). `ws://` and `wss://` URLs are covered, and so is the
+  command line (`ntfy publish|pub|subscribe|sub [flags] <topic>`, flags and their values skipped).
 - Residual scan: `sha256-`, `sha384-` and `sha512-` integrity hashes (npm lockfiles) and public JWT headers are not
   findings.
 - Proxy: after redaction the residual scan runs on every write body. A body that still looks secret is answered
