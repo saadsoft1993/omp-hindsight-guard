@@ -27,6 +27,7 @@ split across fields or hidden with zero-width characters, homoglyphs or an extra
 
 import base64
 import binascii
+import functools
 import itertools
 import math
 import re
@@ -144,6 +145,22 @@ def _hex_mix(_m, value):
 def _notion_secret(_m, value):
 	# `secret_` + 43 chars could be a long snake_case identifier; real tokens are base62 with digits and capitals.
 	return _has_digit(value) and any(c.isupper() for c in value)
+
+
+def _hex_secret(_m, value):
+	# A bare 64-hex run is a SHA-256 or a 256-bit key; one without both a digit and a letter is not hex data.
+	return _has_digit(value) and any(c.isalpha() for c in value)
+
+
+_NTFY_RESERVED = {"docs", "static", "app", "settings", "v1", "install", "publish", "subscribe", "config"}
+
+
+def _ntfy_topic(_m, value):
+	return value.lower() not in _NTFY_RESERVED
+
+
+def _aws_secret(_m, value):
+	return _literal(value, 40) and (_has_digit(value) or "/" in value or "+" in value)
 
 
 def _basic_credentials(_m, value):
@@ -266,6 +283,33 @@ _TOKEN_RULES: list[Rule] = [
 		"jwt",
 		re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
 		None,
+	),
+	# A single base64url segment that starts like a JWT header or payload (a truncated or split token).
+	("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{40,}"), None),
+	("clickup-token", re.compile(r"(?<![A-Za-z0-9_])pk_\d+_[A-Za-z0-9]{20,}"), None),
+	# Exactly 64 hex characters standing alone (git SHAs are 40, shorter hashes are left alone).
+	(
+		"hex-secret",
+		re.compile(r"(?<![A-Za-z0-9_\-])[0-9A-Fa-f]{64}(?![A-Za-z0-9_\-])"),
+		_hex_secret,
+	),
+	# AWS secret access keys have no shape of their own: only the name beside a 40-character value gives them away.
+	(
+		"aws-secret-key",
+		re.compile(
+			r"(?i)(?<![A-Za-z0-9])(?:aws[_\-]?secret[_\-]?access[_\-]?key|secretaccesskey)"
+			r"[\s:=\"'\\]{1,12}(?P<val>[A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])"
+		),
+		_aws_secret,
+	),
+	# ntfy topics are the only credential of a topic URL: replace the topic, keep the host.
+	(
+		"ntfy-topic",
+		re.compile(
+			r"(?i)(?<![A-Za-z0-9])https?://[A-Za-z0-9.\-]{0,100}ntfy[A-Za-z0-9.\-]{0,100}(?::\d{1,5})?/"
+			r"(?P<val>[A-Za-z0-9_\-]{3,64})(?![A-Za-z0-9_\-])"
+		),
+		_ntfy_topic,
 	),
 	# `sk-...` keys (issued by several model vendors) and `Bearer <token>`: the token must contain a digit, so
 	# prose such as "sk-learn-compatible-estimators" or "Bearer authentication-scheme-description" (and words
@@ -525,6 +569,89 @@ def residual_findings(text: str) -> list[tuple[str, int]]:
 		if _secret_value(value) and _alnum_mix(value):
 			found.append(("secret-assignment", m.start()))
 	return sorted(found, key=lambda f: f[1])
+
+
+_TOP_IDENTIFIERS = {
+	"async",
+	"budget",
+	"tags_match",
+	"update_mode",
+	"types",
+	"tags",
+	"document_tags",
+	"id",
+}
+_ITEM_IDENTIFIERS = {"document_id", "timestamp", "update_mode", "tags"}
+
+
+@functools.lru_cache(maxsize=8)
+def _share_link(prefixes: tuple[str, ...]):
+	alt = "|".join(re.escape(p) for p in prefixes)
+	return re.compile(f"(?:{alt})([A-Za-z0-9_-]{{8,128}})(?![A-Za-z0-9_-])")
+
+
+def residual_json(value, link_prefixes: Iterable[str] = ()) -> list[tuple[str, int]]:
+	"""`residual_findings` over the content strings of an already redacted JSON body: [(kind, offset)].
+
+	The identifier positions `redact_json` validates are skipped, and so are base64 image blocks. The id after an
+	allow-listed share-link prefix is blanked first, as the import's own scan does. Only kinds and offsets are
+	returned, never text."""
+	found: list[tuple[str, int]] = []
+	prefixes = tuple(link_prefixes)
+
+	def scan(text):
+		if prefixes:
+			text = _share_link(prefixes).sub(
+				lambda m: m.group(0)[: m.start(1) - m.start(0)] + "x" * len(m.group(1)), text
+			)
+		found.extend(residual_findings(text))
+
+	def walk(v):
+		if isinstance(v, str):
+			scan(v)
+		elif isinstance(v, list):
+			for x in v:
+				walk(x)
+		elif isinstance(v, dict):
+			source = v.get("source")
+			if v.get("type") == "image" and isinstance(source, dict) and source.get("type") == "base64":
+				return
+			for x in v.values():
+				walk(x)
+
+	def walk_except(d, skip):
+		if not isinstance(d, dict):
+			return walk(d)
+		for k, x in d.items():
+			if k not in skip:
+				walk(x)
+
+	def item(i):
+		if not isinstance(i, dict):
+			return walk(i)
+		for k, x in i.items():
+			if k in _ITEM_IDENTIFIERS:
+				continue
+			if k == "entities" and isinstance(x, list):
+				for e in x:
+					walk_except(e, {"type"})
+			else:
+				walk(x)
+
+	if not isinstance(value, dict):
+		walk(value)
+		return found
+	for k, x in value.items():
+		if k in _TOP_IDENTIFIERS:
+			continue
+		if k == "trigger":
+			walk_except(x, {"mode"})
+		elif k == "items" and isinstance(x, list):
+			for i in x:
+				item(i)
+		else:
+			walk(x)
+	return found
 
 
 # Identifier positions (document ids, tags, top-level mental model id) must match this; anything else is

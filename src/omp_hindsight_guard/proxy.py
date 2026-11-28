@@ -29,7 +29,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from omp_hindsight_guard.config import MIN_KEY_LEN, Keys, check_listen_host
 from omp_hindsight_guard.config import ProxySettings as Settings
-from omp_hindsight_guard.redact import RejectBody, TextTooLarge, redact_json
+from omp_hindsight_guard.redact import RejectBody, TextTooLarge, redact_json, residual_json
 
 DEFAULT_PORT = 8888
 MAX_BODY = 32 * 1024 * 1024
@@ -126,7 +126,9 @@ def match_route(method, segments):
 
 
 class Config:
-	def __init__(self, upstream, upstream_key, bank_keys, port=DEFAULT_PORT, host="127.0.0.1"):
+	def __init__(
+		self, upstream, upstream_key, bank_keys, port=DEFAULT_PORT, host="127.0.0.1", link_prefixes=()
+	):
 		if not upstream_key or not bank_keys or any(not k for k in bank_keys.values()):
 			raise ValueError("the proxy needs an upstream key and a key for every bank")
 		if any(not bank for bank in bank_keys):
@@ -146,13 +148,19 @@ class Config:
 		self.port = port
 		self.host = host
 		self.secrets = (upstream_key, *bank_keys.values())
+		self.link_prefixes = tuple(link_prefixes)  # share-link prefixes the residual scan ignores
 		self.health = None  # (monotonic time, status) of the last health probe
 		self.health_lock = threading.Lock()
 
 	@classmethod
-	def from_settings(cls, settings: Settings, keys: Keys):
+	def from_settings(cls, settings: Settings, keys: Keys, link_prefixes=()):
 		return cls(
-			settings.upstream_url, keys.upstream, keys.banks, settings.listen_port, settings.listen_host
+			settings.upstream_url,
+			keys.upstream,
+			keys.banks,
+			settings.listen_port,
+			settings.listen_host,
+			link_prefixes,
 		)
 
 	def bank_for(self, authorization):
@@ -316,6 +324,14 @@ def make_handler(config):
 					return None, (400, "request body rejected", route)
 				except RecursionError:
 					return None, (400, "JSON nested too deeply", route)
+				# Quarantine: a body that still looks secret after redaction is held back, never forwarded and
+				# never stored. Nothing about the content is logged.
+				if residual_json(payload, config.link_prefixes):
+					return None, (
+						422,
+						"request body quarantined: it still looks secret after redaction",
+						route,
+					)
 				redactions = sum(counts.values())
 				headers["Content-Type"] = "application/json"
 

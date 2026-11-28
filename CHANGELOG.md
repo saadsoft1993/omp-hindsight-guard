@@ -3,6 +3,15 @@
 All notable changes are recorded here. The project follows semantic versioning; while it is `0.x`, minor versions
 may change configuration or behaviour, and the change is listed here.
 
+## Unreleased
+
+- Redaction: new rules for ClickUp tokens (`pk_<digits>_<token>`), single-segment `eyJ...` tokens, bare 64-hex
+  secrets (exactly 64 hex characters standing alone; git SHAs and shorter hashes are left alone), AWS secret access
+  keys named `aws_secret_access_key` / `SecretAccessKey`, and ntfy topic URLs (the topic is replaced, the host kept).
+- Proxy: after redaction the residual scan runs on every write body. A body that still looks secret is answered
+  `422` and is not forwarded or stored (the proxy's form of quarantine). Share-link prefixes in
+  `import.allow_link_prefixes` are ignored by this scan, as they are by the import's own.
+
 ## 0.1.3 - 2026-11-19
 
 - Importer: add an unattended, only-new mode with pre- and post-send reconciliation, an inclusive creation-time

@@ -487,3 +487,58 @@ def test_redact_json_preserves_image_blocks():
 	assert content[1] == block and content[1]["source"]["data"] is data
 	assert content[0] == {"type": "text", "text": "see [REDACTED:aws-access-key]"}
 	assert dict(counts) == {"aws-access-key": 1}
+
+
+# SEC-4 shapes: low-entropy fakes assembled at runtime.
+CLICKUP = "pk_1_" + "ab" * 12
+SEGMENT = "eyJ" + "ab" * 24
+HEX64 = "ab12" * 16
+AWS_SECRET = "aB1/" * 10
+
+
+@pytest.mark.parametrize(
+	("text", "kind", "secret"),
+	[
+		(f"token {CLICKUP} end", "clickup-token", CLICKUP),
+		(f'{{"t": "{SEGMENT}"}}', "jwt", SEGMENT),
+		(f"digest: {HEX64}\n", "hex-secret", HEX64),
+		(f"aws_secret_access_key = {AWS_SECRET}", "aws-secret-key", AWS_SECRET),
+		(f'"SecretAccessKey": "{AWS_SECRET}"', "aws-secret-key", AWS_SECRET),
+		("see https://ntfy." + "example.org/" + "ab" * 8, "ntfy-topic", "ab" * 8),
+		("http://my-ntfy-box:8080/" + "ab" * 8 + "?x=1", "ntfy-topic", "ab" * 8),
+	],
+)
+def test_sec4_shapes_are_redacted(text, kind, secret):
+	out, counts = redact_text(text)
+	assert secret not in out
+	assert counts[kind] >= 1
+
+
+def test_sec4_ntfy_keeps_the_host():
+	out, _ = redact_text("https://ntfy." + "example.org/" + "ab" * 8)
+	assert out == "https://ntfy.example.org/[REDACTED:ntfy-topic]"
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"commit " + "ab12" * 10 + " fixed it",  # a git SHA is 40 hex
+		"x" + HEX64,  # glued to other characters
+		HEX64 + "0",  # 65 hex
+		"0123456789" * 6 + "0123",  # all digits
+		"https://ntfy.sh/docs",
+		"https://example.org/" + "ab" * 8,  # not an ntfy host
+		"pk_x_" + "ab" * 12,
+		"eyJ" + "ab" * 10,  # too short for a token
+		"aws_secret_access_key = " + "ab" * 5,  # not 40 chars
+		"the SecretAccessKey field is " + "ab" * 20 + " words",  # no assignment separator after the name
+	],
+)
+def test_sec4_leaves_lookalikes_alone(text):
+	assert redact_text(text)[0] == text
+
+
+def test_sec4_hashed_document_id_survives():
+	doc_id = "mnemopi:alpha:x@h" + HEX64
+	out, _ = redact_json({"items": [{"content": "c", "document_id": doc_id}]})
+	assert out["items"][0]["document_id"] == doc_id

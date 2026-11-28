@@ -149,6 +149,39 @@ def test_retain_body_is_redacted_before_upstream(stack):
 	assert forwarded["async"] is True
 
 
+# No rule redacts this (no shape, no name), but the residual scan flags it as high entropy.
+UNSHAPED = "Qm9x7LzT2vKp4WnR8yHc3JdF6sGa1XeB"
+
+
+def test_body_that_still_looks_secret_is_quarantined_not_forwarded(stack):
+	base, _ = stack
+	body = {"items": [{"content": f"note {UNSHAPED}", "document_id": "session-2"}]}
+	before = len(FakeHindsight.seen)
+	status, data = call(f"{base}/v1/default/banks/alpha/memories", "POST", A_KEY, body)
+	assert status == 422 and b"quarantined" in data and UNSHAPED.encode() not in data
+	assert len(FakeHindsight.seen) == before
+
+
+def test_residual_scan_skips_identifiers_and_images(stack):
+	base, _ = stack
+	body = {
+		"items": [
+			{
+				"content": [
+					{
+						"type": "image",
+						"source": {"type": "base64", "media_type": "image/png", "data": UNSHAPED * 4},
+					},
+					{"type": "text", "text": "plain words"},
+				],
+				"document_id": "mnemopi:alpha:x@h" + "ab12" * 16,
+				"tags": [UNSHAPED[:20]],
+			}
+		]
+	}
+	assert call(f"{base}/v1/default/banks/alpha/memories", "POST", A_KEY, body)[0] == 200
+
+
 def test_proxy_keys_are_redacted(stack):
 	base, _ = stack
 	call(f"{base}/v1/default/banks/alpha/memories/recall", "POST", A_KEY, {"query": f"why {B_KEY}"})

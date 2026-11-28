@@ -47,7 +47,10 @@ def cmd_proxy(args: argparse.Namespace) -> int:
 
 	config = _load(args)
 	keys = load_keys(config)
-	return proxy.run(proxy.Config.from_settings(config.proxy, keys), config.proxy.allow_remote_listen)
+	return proxy.run(
+		proxy.Config.from_settings(config.proxy, keys, config.importer.allow_link_prefixes),
+		config.proxy.allow_remote_listen,
+	)
 
 
 def cmd_overlays(args: argparse.Namespace) -> int:

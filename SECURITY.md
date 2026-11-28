@@ -98,7 +98,8 @@ a proof about every possible input.
 **The residual scan.** `omp-hindsight-guard import` runs a second, stricter scan after redaction and refuses to send
 when it still finds something that looks secret (long high-entropy runs, URL credentials, secret-named assignments).
 It reports counts and offsets, never the text. It is a second opinion for a human to review, with its own false
-positives and misses; `omp-hindsight-guard redact --fail-on-residual` applies it to any text.
+positives and misses; `omp-hindsight-guard redact --fail-on-residual` applies it to any text. The proxy runs the same scan on every write body after redaction and answers `422`
+(nothing forwarded, nothing stored) when it finds something, so a body that trips it is lost rather than leaked.
 
 **Practical advice:** keep real credentials out of the sessions you let omp remember; rotate any secret you find in
 a bank (redaction after the fact does not un-store it); keep backups and exports as protected as the database.
