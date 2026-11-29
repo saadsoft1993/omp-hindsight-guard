@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import os
+import re
 import time
 
 import pytest
@@ -538,7 +539,6 @@ def test_sec4_ntfy_keeps_the_host():
 		f"{HEX64}  build/output.bin",
 		"commit " + "ab12" * 10 + " fixed it",  # a git SHA is 40 hex
 		"x" + HEX64,  # glued to other characters
-		HEX64 + "0",  # 65 hex
 		"0123456789" * 6 + "0123",  # all digits
 		"https://ntfy.sh/docs",
 		"https://example.org/" + "ab" * 8,  # not an ntfy host
@@ -820,7 +820,6 @@ def test_sec5_an_unlabelled_64_hex_run_is_redacted(text):
 		f"build log\n{KEY64}  dist/app.whl\n{KEY64}  dist/app.tar.gz",
 		"0123456789" * 6 + "0123",  # all digits
 		"x" + KEY64,  # glued to other characters
-		KEY64 + "0",  # 65 hex
 		"commit " + "ab12" * 10 + " fixed it",  # a git SHA is 40 hex
 	],
 )
@@ -873,3 +872,139 @@ def test_sec6_flag_names_are_case_sensitive_but_commands_are_not():
 	assert TOPIC not in redact_text(f"NTFY PUB -A x -a y {TOPIC}")[0]
 	# -P takes a value when publishing, -p too: both skip their value and find the topic after it
 	assert TOPIC not in redact_text(f"ntfy publish -P 1 -p 2 {TOPIC}")[0]
+
+
+# --- hex keys joined by separators or inside longer runs; env-variable and percent-encoded ntfy topics ---------------
+
+GIT_SHA = "67edf5f2c1d9a8b7e6f5a4b3c2d1e0f9a8b7c6d5"  # 40 hex: a git object name, not a key
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		f"tok_{KEY64}",
+		f"k-{KEY64}-z",
+		f"{KEY64}-{KEY64}",  # two keys joined by a dash: both
+		f"{KEY64}_{KEY64}",
+		f"{KEY64}{KEY64}",  # 128 hex: a longer pure run is redacted whole
+		f"{KEY64}0",  # 65 hex
+		f"{KEY64}.tar.gz",
+		f"key=prefix_{KEY64}_suffix",
+		f"(see {KEY64}).",
+		"a" * 3 + "1" + "f" * 66,  # a long run with a digit
+	],
+)
+def test_sec7_a_64_hex_key_with_separators_or_in_a_longer_run_is_redacted(text):
+	out, counts = redact_text(text)
+	assert counts["hex-secret"] >= 1, out
+	assert not any(len(run) >= 40 for run in re.findall(r"[0-9a-fA-F]+", out)), out
+
+
+def test_sec7_every_key_of_a_joined_pair_is_redacted():
+	other = "e5f6" * 16
+	out, counts = redact_text(f"{KEY64}-{other}")
+	assert out == "[REDACTED:hex-secret]-[REDACTED:hex-secret]" and counts["hex-secret"] == 2
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		GIT_SHA,
+		f"commit {GIT_SHA}",
+		f"tag_{GIT_SHA}",
+		f"{GIT_SHA}-{GIT_SHA}",  # still two 40-hex names
+		f"sha256-{KEY64}",
+		f"sha256_{KEY64}",
+		f"sha512: {KEY64 + KEY64}",  # a labelled 128-hex digest
+		f"sha384={'ab12' * 24}",
+		f"digest-{KEY64 + KEY64}",
+		f"{KEY64 + KEY64}  release.tar.gz",  # sha512sum output
+		"0" * 130,  # all digits
+		"deadbeef" * 9,  # letters only: no digit, nothing key-like
+		"x" + KEY64,  # glued to a letter: another rule's business
+		KEY64 + "g",
+	],
+)
+def test_sec7_git_shas_and_labelled_digests_survive(text):
+	out, counts = redact_text(text)
+	assert out == text and counts["hex-secret"] == 0
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"NTFY_TOPIC=" + TOPIC,
+		"export NTFY_TOPIC=" + TOPIC,
+		f'export NTFY_TOPIC="{TOPIC}"',
+		f"NTFY_TOPIC='{TOPIC}'",
+		f"ntfy_topic = {TOPIC}",
+		f"MY_NTFY_TOPIC: {TOPIC}",
+		f'{{"NTFY_TOPIC": "{TOPIC}"}}',
+		f'{{\\"ntfyTopic\\": \\"{TOPIC}\\"}}',
+		f"NTFY_TOPICS={TOPIC},other-{TOPIC}",
+		f"ntfy-topic: {TOPIC}",
+		f"https://ntfy.sh/%74{TOPIC}",
+		f"https://ntfy.sh/{TOPIC[:3]}%2D{TOPIC[4:]}",
+		f"https://ntfy.sh/%61lerts-{TOPIC[7:]}/json",
+		f"wss://ntfy.example.org/%{ord(TOPIC[0]):02X}{TOPIC[1:]}/ws",
+		f"ntfy.sh/%74{TOPIC}",
+		f"https://ntfy.sh/{TOPIC}%2Cother{TOPIC}",
+	],
+)
+def test_sec7_env_and_percent_encoded_ntfy_topics_are_redacted(text):
+	out, counts = redact_text(text)
+	assert counts["ntfy-topic"] == 1, out
+	assert TOPIC not in out and TOPIC[7:] not in out and "%74" + TOPIC not in out
+
+
+def test_sec7_only_the_topic_part_is_replaced():
+	assert redact_text(f'export NTFY_TOPIC="{TOPIC}"')[0] == 'export NTFY_TOPIC="[REDACTED:ntfy-topic]"'
+	assert redact_text("https://ntfy.sh/%74opic-x/json")[0] == "https://ntfy.sh/[REDACTED:ntfy-topic]/json"
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"NTFY_TOPIC=docs",  # a page of the service, not a topic
+		"NTFY_TOPIC=$TOPIC",
+		"NTFY_TOPIC=",
+		"NTFY_TOPIC_URL=https://example.org/x",
+		"NTFY_TOPICAL=" + TOPIC,
+		"ntfy topic is a name",
+		"https://ntfy.sh/%64ocs",  # `docs`, percent-encoded
+		"https://ntfy.sh/v1/health",
+		"https://example.org/%74opic",  # not an ntfy host
+	],
+)
+def test_sec7_env_and_percent_lookalikes_stay(text):
+	assert redact_text(text)[0] == text
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		("ab12" * 4 + "-") * 20000,
+		"ab12" * 20000,
+		"ab12" * 20000 + "g",
+		"-" + "ab12" * 20000 + "-",
+		("ab12" * 16 + "_") * 3000,
+		"a_" * 20000 + "ntfy_topic=a",
+		"NTFY_TOPIC=" * 20000,
+		"_ntfy" * 20000,
+		"NTFY" * 20000,
+		"ntfy_topic" * 20000,
+		"ntfy_topic" + " " * 20000 + "=",
+		"a" * 20000 + "ntfy_topic",
+		"https://ntfy.sh/" + "%7" * 20000,
+		"https://ntfy.sh/" + "%74" * 20000,
+		"https://ntfy.sh/" + "%" * 20000,
+		"https://ntfy.sh/a," * 5000,
+		"ntfy.sh/" * 20000,
+		"ntfy." * 20000 + "/",
+	],
+)
+def test_sec7_the_new_patterns_are_linear(text):
+	started = time.monotonic()
+	redact_text(text)
+	residual_findings(text)
+	assert time.monotonic() - started < 0.5

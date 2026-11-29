@@ -181,6 +181,27 @@ def test_ntfy_commands_and_websocket_urls_never_reach_upstream_with_their_topic(
 		assert topic not in sent and "[REDACTED:ntfy-topic]" in sent, text
 
 
+def test_joined_hex_keys_env_topics_and_encoded_topics_never_reach_upstream(stack):
+	base, _ = stack
+	key = "c3d4" * 16
+	topic = "alerts-" + "q7zk" * 3
+	for n, (text, secret) in enumerate(
+		[
+			(f"tok_{key}", key),
+			(f"k-{key}-z", key),
+			(f"{key}{key}", key),
+			(f"export NTFY_TOPIC={topic}", topic),
+			(f'NTFY_TOPIC="{topic}"', topic),
+			(f"https://ntfy.sh/%61lerts-{topic[7:]}", topic[7:]),
+		]
+	):
+		body = {"items": [{"content": f"note {text}", "document_id": f"session-r12-{n}"}]}
+		status, _ = call(f"{base}/v1/default/banks/alpha/memories", "POST", A_KEY, body)
+		assert status == 200, text
+		sent = FakeHindsight.seen[-1][3].decode()
+		assert secret not in sent and "[REDACTED:" in sent, text
+
+
 def test_integrity_hashes_do_not_quarantine_a_body(stack):
 	base, _ = stack
 	text = '"integrity": "sha512-' + base64.b64encode(hashlib.sha512(b"x").digest()).decode() + '"'

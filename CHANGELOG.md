@@ -14,9 +14,13 @@ may change configuration or behaviour, and the change is listed here.
   comma lists (the topics are replaced, the host kept). `ws://` and `wss://` URLs are covered, and so is the
   command line (`ntfy publish|pub|subscribe|sub [flags] <topic>`, flags and their values skipped; the topic may be
   single- or double-quoted and may follow `--`; the scan is linear in the input and reads at most 64 flags).
+  `NTFY_TOPIC=<topic>` (also `export`, quoted, `ntfy_topic:` and prefixed names) and percent-encoded topics in URLs
+  (`https://ntfy.sh/%74opic`) are redacted too; only the topic is replaced.
 - Redaction: a bare 64-hex run is now redacted as a possible 256-bit key unless it is labelled as a checksum
   (`sha256:`, `sha256=`, `@sha256:`, `digest`, `checksum`, or `sha256sum` output, `<hex>  <file>`). Labelled digests
-  are kept; no write is refused for an unlabelled one.
+  are kept; no write is refused for an unlabelled one. The rule also covers a key joined to other text by `_`, `-` or
+  punctuation (`tok_<hex>`, `<hex>-<hex>`) and any pure hex run longer than 64 (the whole run is redacted); 40-hex
+  git object names are left alone.
 - Residual scan: `sha256-`, `sha384-` and `sha512-` integrity hashes (npm lockfiles) and public JWT headers are not
   findings.
 - Security (ACLs): macOS inherited ACL entries (`inherited allow ...`, with the `file_inherit`, `directory_inherit`,

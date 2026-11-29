@@ -34,6 +34,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable
+from urllib.parse import unquote
 
 MARK = "[REDACTED:{}]"
 MAX_TEXT_CHARS = 1_000_000
@@ -220,7 +221,7 @@ def _hex_secret(m, value):
 # A 64-hex run is a checksum when something says so: `sha256:`/`sha256=`/`@sha256:`, `digest`, `checksum`, or the
 # `sha256sum` output form `<hex>  <file>` (two spaces, or a space and `*` for binary mode). Anything else is
 # treated as a 256-bit key: a key and a digest look the same, so an unlabelled run is redacted.
-_HEX_LABEL = re.compile(r"(?i)(?:sha-?256(?:sum)?|digest|checksums?)[\\\"' \t:=@]{0,8}\Z")
+_HEX_LABEL = re.compile(r"(?i)(?:sha-?(?:256|384|512)(?:sum)?|digest|checksums?)[\\\"' \t:=@_\-]{0,8}\Z")
 _SUM_LINE_AFTER = re.compile(r"(?: {2}| \*)\S")
 
 
@@ -293,9 +294,14 @@ def _ntfy_cli(commands, valued):
 	)
 
 
+# One topic or a comma list of them; a character may be percent-encoded (`%74opic` is `topic`).
+_NTFY_TOPIC_RE = r"(?:[A-Za-z0-9_\-]|%[0-9A-Fa-f]{2})+(?:,(?:[A-Za-z0-9_\-]|%[0-9A-Fa-f]{2})+)*"
+
+
 def _ntfy_topic(_m, value):
 	# `ntfy.sh/docs` is a page of the service, not a topic; a list is a secret as soon as one entry is a topic.
-	return any(t.lower() not in _NTFY_RESERVED for t in value.split(","))
+	# The check is on the decoded name, so `%64ocs` is a page too.
+	return any(t.lower() not in _NTFY_RESERVED for t in unquote(value).split(","))
 
 
 def _aws_secret(_m, value):
@@ -433,14 +439,16 @@ _TOKEN_RULES: list[Rule] = [
 		"hex-secret",
 		re.compile(
 			r"(?<![A-Za-z0-9_.\-])(?P<name>[A-Za-z_][A-Za-z0-9_.\-]{0,80})(?:[\\\"']{0,3}[ \t]{0,8}[:=][ \t]{0,8}"
-			r"|[ \t]{1,8}(?:is[ \t]{1,8})?)[\\\"']{0,3}(?P<val>[0-9A-Fa-f]{64})(?![A-Za-z0-9_\-])"
+			r"|[ \t]{1,8}(?:is[ \t]{1,8})?)[\\\"']{0,3}(?P<val>[0-9A-Fa-f]{64,})(?![A-Za-z0-9])"
 		),
 		_hex_secret,
 	),
-	# Any other 64-hex run is redacted unless it is labelled as a checksum (see _hex_unlabelled).
+	# Any other hex run of 64 or more characters, bounded by anything but a letter or digit (so `tok_<hex>`,
+	# `<hex>-<hex>` and a 128-hex run are caught, while a 40-hex git SHA is not), is redacted unless it is labelled as
+	# a checksum (see _hex_unlabelled).
 	(
 		"hex-secret",
-		re.compile(r"(?<![A-Za-z0-9_\-])(?P<val>[0-9A-Fa-f]{64})(?![A-Za-z0-9_\-])"),
+		re.compile(r"(?<![A-Za-z0-9])(?P<val>[0-9A-Fa-f]{64,})(?![A-Za-z0-9])"),
 		_hex_unlabelled,
 	),
 	# AWS secret access keys have no shape of their own: only the name beside a 40-character value gives them away.
@@ -471,7 +479,7 @@ _TOKEN_RULES: list[Rule] = [
 		"ntfy-topic",
 		re.compile(
 			r"(?i)(?<![A-Za-z0-9])(?:https?|wss?)://[A-Za-z0-9.\-]{0,100}ntfy[A-Za-z0-9.\-]{0,100}(?::\d{1,5})?/"
-			r"(?P<val>[A-Za-z0-9_\-]+(?:,[A-Za-z0-9_\-]+)*)(?![A-Za-z0-9_\-])"
+			r"(?P<val>" + _NTFY_TOPIC_RE + r")(?![A-Za-z0-9_\-])"
 		),
 		_ntfy_topic,
 	),
@@ -480,7 +488,16 @@ _TOKEN_RULES: list[Rule] = [
 		re.compile(
 			r"(?i)(?<![A-Za-z0-9.\-/@:])(?:[A-Za-z0-9\-]{1,100}\.){0,10}[A-Za-z0-9\-]{0,100}ntfy[A-Za-z0-9\-]{0,100}"
 			r"(?:(?:\.[A-Za-z0-9\-]{1,100}){1,10}(?::\d{1,5})?|:\d{1,5})/"
-			r"(?P<val>[A-Za-z0-9_\-]+(?:,[A-Za-z0-9_\-]+)*)(?![A-Za-z0-9_\-])"
+			r"(?P<val>" + _NTFY_TOPIC_RE + r")(?![A-Za-z0-9_\-])"
+		),
+		_ntfy_topic,
+	),
+	# `NTFY_TOPIC=name`, `export NTFY_TOPIC="name"`, `"ntfyTopic": "name"`: the topic is the credential.
+	(
+		"ntfy-topic",
+		re.compile(
+			r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_]{0,40}ntfy[_\-]?topics?[\\\"']{0,3}[ \t]{0,8}[:=][ \t]{0,8}[\\\"']{0,3}"
+			r"(?P<val>" + _NTFY_TOPIC_RE + r")(?![A-Za-z0-9_\-])"
 		),
 		_ntfy_topic,
 	),
