@@ -16,6 +16,8 @@ may change configuration or behaviour, and the change is listed here.
   single- or double-quoted and may follow `--`; the scan is linear in the input and reads at most 64 flags).
   `NTFY_TOPIC=<topic>` (also `export`, quoted, `ntfy_topic:` and prefixed names) and percent-encoded topics in URLs
   (`https://ntfy.sh/%74opic`) are redacted too; only the topic is replaced.
+  In a JSON body the value of a field named for a topic (`NTFY_TOPIC`, `ntfyTopic`, `ntfy_topic`, prefixed forms), at
+  any depth, is redacted, and the residual scan flags one that is left.
 - Redaction: a bare 64-hex run is now redacted as a possible 256-bit key unless it is labelled as a checksum
   (`sha256:`, `sha256=`, `@sha256:`, `digest`, `checksum`, or `sha256sum` output, `<hex>  <file>`). Labelled digests
   are kept; no write is refused for an unlabelled one. The rule also covers a key joined to other text by `_`, `-` or

@@ -202,6 +202,29 @@ def test_joined_hex_keys_env_topics_and_encoded_topics_never_reach_upstream(stac
 		assert secret not in sent and "[REDACTED:" in sent, text
 
 
+def test_json_ntfy_topic_fields_never_reach_upstream(stack):
+	base, _ = stack
+	topic = "alerts-" + "q7zk" * 3
+	for body in [
+		{"items": [{"content": "plain note", "metadata": {"ntfyTopic": topic}, "document_id": "session-j0"}]},
+		{
+			"items": [
+				{
+					"content": "x",
+					"document_id": "session-j1",
+					"metadata": {"deep": [{"NTFY_TOPIC": topic}]},
+				}
+			]
+		},
+		{"query": "q", "metadata": {"ntfy_topic": topic}},
+	]:
+		route = "memories" if "items" in body else "memories/recall"
+		status, _ = call(f"{base}/v1/default/banks/alpha/{route}", "POST", A_KEY, body)
+		assert status == 200, body
+		sent = FakeHindsight.seen[-1][3].decode()
+		assert topic not in sent and "[REDACTED:ntfy-topic]" in sent, body
+
+
 def test_integrity_hashes_do_not_quarantine_a_body(stack):
 	base, _ = stack
 	text = '"integrity": "sha512-' + base64.b64encode(hashlib.sha512(b"x").digest()).decode() + '"'

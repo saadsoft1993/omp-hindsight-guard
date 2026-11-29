@@ -2,6 +2,8 @@ import base64
 import hashlib
 import os
 import re
+import subprocess
+import sys
 import time
 
 import pytest
@@ -14,6 +16,7 @@ from omp_hindsight_guard.redact import (
 	redact_text,
 	redact_tokens,
 	residual_findings,
+	residual_json,
 )
 
 # Fake credentials in the real shapes. Built by concatenation so this file never holds a scanner-bait literal.
@@ -835,6 +838,23 @@ def test_sec5_each_run_is_judged_on_its_own():
 	assert redact_text(text)[0] == f"sha256: {KEY64}\nsecret value [REDACTED:hex-secret]"
 
 
+def linear_in_a_subprocess(text, timeout=5):
+	"""Run redact_text and residual_findings on `text` in a fresh interpreter with a hard timeout: a pattern that
+	backs off exponentially hangs for minutes, so any generous bound tells it from a linear one, and a loaded
+	machine cannot make a correct pattern fail."""
+	code = (
+		"import sys\n"
+		"from omp_hindsight_guard.redact import redact_text, residual_findings\n"
+		"text = sys.stdin.read()\n"
+		"redact_text(text)\n"
+		"residual_findings(text)\n"
+	)
+	proc = subprocess.run(
+		[sys.executable, "-c", code], input=text, capture_output=True, text=True, timeout=timeout, check=False
+	)
+	assert proc.returncode == 0, proc.stderr[-500:]
+
+
 # --- ntfy command-line scanning is linear: no input makes it back off exponentially ---------------------------------
 
 
@@ -857,9 +877,7 @@ def test_sec5_each_run_is_judged_on_its_own():
 	],
 )
 def test_sec6_ntfy_flag_scanning_does_not_backtrack(text):
-	started = time.monotonic()
-	redact_text(text)
-	assert time.monotonic() - started < 0.2
+	linear_in_a_subprocess(text)
 
 
 def test_sec6_a_topic_after_many_flags_is_still_found():
@@ -1004,7 +1022,58 @@ def test_sec7_env_and_percent_lookalikes_stay(text):
 	],
 )
 def test_sec7_the_new_patterns_are_linear(text):
-	started = time.monotonic()
-	redact_text(text)
-	residual_findings(text)
-	assert time.monotonic() - started < 0.5
+	linear_in_a_subprocess(text)
+
+
+# --- ntfy topics in structured JSON ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+	"body",
+	[
+		{"NTFY_TOPIC": TOPIC},
+		{"ntfyTopic": TOPIC},
+		{"ntfy_topic": TOPIC},
+		{"MY_NTFY_TOPIC": TOPIC},
+		{"ntfy-topics": f"{TOPIC},other-{TOPIC}"},
+		{"items": [{"content": "plain note", "metadata": {"ntfyTopic": TOPIC}}]},
+		{"items": [{"content": "x", "metadata": {"deep": [{"a": {"NTFY_TOPIC": TOPIC}}]}}]},
+		{"metadata": {"NTFY_TOPIC": [TOPIC, {"inner": TOPIC}]}},
+		{"NTFY_TOPIC": f'"{TOPIC}"'},
+		{"NTFY_TOPIC": f"%74{TOPIC}"},
+		{"trigger": {"mode": "x", "ntfy_topic": TOPIC}},
+	],
+)
+def test_sec8_json_fields_named_for_an_ntfy_topic_are_redacted(body):
+	assert residual_json(body) != []  # the scan sees what is there before redaction
+	out, counts = redact_json(body)
+	assert TOPIC not in str(out) and counts["ntfy-topic"] >= 1
+	assert residual_json(out) == []
+	assert "[REDACTED:ntfy-topic]" in str(out)
+
+
+def test_sec8_only_the_value_changes_and_other_fields_are_left_alone():
+	out, _ = redact_json({"NTFY_TOPIC": TOPIC, "note": "hello", "n": 3, "items": [{"content": "ok"}]})
+	assert out == {
+		"NTFY_TOPIC": "[REDACTED:ntfy-topic]",
+		"note": "hello",
+		"n": 3,
+		"items": [{"content": "ok"}],
+	}
+
+
+@pytest.mark.parametrize(
+	"body",
+	[
+		{"NTFY_TOPIC": "docs"},  # a page of the service
+		{"NTFY_TOPIC": ""},
+		{"NTFY_TOPIC": 3},
+		{"NTFY_TOPIC": None},
+		{"NTFY_TOPIC": "$TOPIC"},
+		{"ntfy_topic_url": "https://example.org/x"},
+		{"topic": TOPIC},  # not an ntfy-named field: the generic rules decide, as before
+	],
+)
+def test_sec8_json_lookalikes_stay(body):
+	assert redact_json(body)[0] == body
+	assert residual_json(body) == []

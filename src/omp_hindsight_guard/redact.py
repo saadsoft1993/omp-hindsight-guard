@@ -791,6 +791,21 @@ def _share_link(prefixes: tuple[str, ...]):
 	return re.compile(f"(?:{alt})([A-Za-z0-9_-]{{8,128}})(?![A-Za-z0-9_-])")
 
 
+# Field names that hold an ntfy topic (the name set of the `NTFY_TOPIC=` text rule): ntfy_topic, NTFY_TOPIC, ntfyTopic,
+# ntfy-topics, MY_NTFY_TOPIC. In a JSON body the key and the value are separate strings, so the text rule cannot see
+# the pair; the value of such a field is redacted here, at any depth.
+_NTFY_KEY = re.compile(r"(?i)[A-Za-z0-9_]{0,40}ntfy[_\-]?topics?")
+_NTFY_VALUE = re.compile(r"(?P<pre>[\\\"']{0,3})(?P<val>" + _NTFY_TOPIC_RE + r")(?![A-Za-z0-9_\-])")
+
+
+def _ntfy_field_value(text):
+	"""(prefix, topic, rest) when a string starts with an ntfy topic (optionally quoted), else None."""
+	m = _NTFY_VALUE.match(text)
+	if m and _ntfy_topic(m, m.group("val")):
+		return m.group("pre"), m.group("val"), text[m.end() :]
+	return None
+
+
 def residual_json(value, link_prefixes: Iterable[str] = ()) -> list[tuple[str, int]]:
 	"""`residual_findings` over the content strings of an already redacted JSON body: [(kind, offset)].
 
@@ -807,6 +822,20 @@ def residual_json(value, link_prefixes: Iterable[str] = ()) -> list[tuple[str, i
 			)
 		found.extend(residual_findings(text))
 
+	def topic_field(k, x):
+		"""A topic-named field whose value is still a topic: the redaction missed it."""
+		if not _NTFY_KEY.fullmatch(k):
+			return
+		if isinstance(x, str):
+			if _ntfy_field_value(x) is not None:
+				found.append(("ntfy-topic", 0))
+		elif isinstance(x, list):
+			for e in x:
+				topic_field(k, e)
+		elif isinstance(x, dict):
+			for e in x.values():
+				topic_field(k, e)
+
 	def walk(v):
 		if isinstance(v, str):
 			scan(v)
@@ -817,7 +846,8 @@ def residual_json(value, link_prefixes: Iterable[str] = ()) -> list[tuple[str, i
 			source = v.get("source")
 			if v.get("type") == "image" and isinstance(source, dict) and source.get("type") == "base64":
 				return
-			for x in v.values():
+			for k, x in v.items():
+				topic_field(k, x)
 				walk(x)
 
 	def walk_except(d, skip):
@@ -825,6 +855,7 @@ def residual_json(value, link_prefixes: Iterable[str] = ()) -> list[tuple[str, i
 			return walk(d)
 		for k, x in d.items():
 			if k not in skip:
+				topic_field(k, x)
 				walk(x)
 
 	def item(i):
@@ -833,6 +864,7 @@ def residual_json(value, link_prefixes: Iterable[str] = ()) -> list[tuple[str, i
 		for k, x in i.items():
 			if k in _ITEM_IDENTIFIERS:
 				continue
+			topic_field(k, x)
 			if k == "entities" and isinstance(x, list):
 				for e in x:
 					walk_except(e, {"type"})
@@ -845,6 +877,7 @@ def residual_json(value, link_prefixes: Iterable[str] = ()) -> list[tuple[str, i
 	for k, x in value.items():
 		if k in _TOP_IDENTIFIERS:
 			continue
+		topic_field(k, x)
 		if k == "trigger":
 			walk_except(x, {"mode"})
 		elif k == "items" and isinstance(x, list):
@@ -954,12 +987,30 @@ def redact_json(value, extra_secrets: Iterable[str] = (), counts: Counter | None
 			return {k: secret_leaf(x) for k, x in v.items()}
 		return v
 
+	def ntfy_leaf(v):
+		"""The value of a topic-named field (a string, or a list or object of them): the topic in it is replaced."""
+		if isinstance(v, str):
+			_check_size(v)
+			found = _ntfy_field_value(v)
+			if found is None:
+				return full(v)
+			pre, _, rest = found
+			counts["ntfy-topic"] += 1
+			return pre + MARK.format("ntfy-topic") + full(rest)
+		if isinstance(v, list):
+			return [ntfy_leaf(x) for x in v]
+		if isinstance(v, dict):
+			return {k: ntfy_leaf(x) for k, x in v.items()}
+		return v
+
 	def obj(d, special):
 		out = {}
 		for k, x in d.items():
 			fn = special.get(k)
 			if fn is not None:
 				out[k] = fn(x)
+			elif _NTFY_KEY.fullmatch(k) and isinstance(x, str | list | dict):
+				out[k] = ntfy_leaf(x)
 			elif _secret_name(k) and isinstance(x, str | list | dict):
 				out[k] = secret_leaf(x)
 			else:
