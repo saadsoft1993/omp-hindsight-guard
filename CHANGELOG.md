@@ -18,6 +18,10 @@ may change configuration or behaviour, and the change is listed here.
   (`https://ntfy.sh/%74opic`) are redacted too; only the topic is replaced.
   In a JSON body the value of a field named for a topic (`NTFY_TOPIC`, `ntfyTopic`, `ntfy_topic`, prefixed forms), at
   any depth, is redacted, and the residual scan flags one that is left.
+  `ntfy.topic: <name>` (YAML dotted form) is redacted too. A `0x`/`0X` prefix no longer hides a 64-hex key (a `0x` plus
+  40 hex, an address, is left alone), and a digest label does not exempt a value that follows a secret-looking name
+  (`api_key sha256:<hex>`, `api_key_digest_<hex>`, `tok_sha256_<hex>`); plain `sha256:<hex>`, `checksum=<hex>` and
+  `sha256sum` lines still survive.
 - Redaction: a bare 64-hex run is now redacted as a possible 256-bit key unless it is labelled as a checksum
   (`sha256:`, `sha256=`, `@sha256:`, `digest`, `checksum`, or `sha256sum` output, `<hex>  <file>`). Labelled digests
   are kept; no write is refused for an unlabelled one. The rule also covers a key joined to other text by `_`, `-` or

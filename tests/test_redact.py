@@ -1077,3 +1077,115 @@ def test_sec8_only_the_value_changes_and_other_fields_are_left_alone():
 def test_sec8_json_lookalikes_stay(body):
 	assert redact_json(body)[0] == body
 	assert residual_json(body) == []
+
+
+# --- 0x-prefixed keys, digest labels stuck on a key, dotted ntfy topic ---------------------------------------------------
+
+ADDRESS = "67edf5f2c1d9a8b7e6f5a4b3c2d1e0f9a8b7c6d5"  # 40 hex after 0x: an address, public
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		f"0x{KEY64}",
+		f"0X{KEY64}",
+		f"key=0x{KEY64}",
+		f"private key: 0x{KEY64}",
+		f"[0x{KEY64}]",
+		f"0x{KEY64}{KEY64}",
+	],
+)
+def test_sec9_a_0x_prefixed_64_hex_key_is_redacted(text):
+	out, counts = redact_text(text)
+	assert counts["hex-secret"] >= 1 and not re.search(r"[0-9a-fA-F]{40}", out), out
+
+
+@pytest.mark.parametrize(
+	"text",
+	[f"0x{ADDRESS}", f"to: 0x{ADDRESS}", f"sha256:{KEY64}", f"x0x{KEY64}"],
+)
+def test_sec9_0x_addresses_and_glued_runs_stay(text):
+	assert redact_text(text)[0] == text
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		f"api_key sha256:{KEY64}",
+		f"api_key_digest_{KEY64}",
+		f"tok_sha256_{KEY64}",
+		f"token sha256: {KEY64}",
+		f"secret-checksum={KEY64}",
+		f"api_key_{KEY64}",
+		f'"password": "digest {KEY64}"',
+		f"api_key  digest:0x{KEY64}",
+	],
+)
+def test_sec9_a_digest_label_after_a_secret_name_does_not_exempt_the_value(text):
+	out, counts = redact_text(text)
+	assert counts["hex-secret"] >= 1 and KEY64 not in out, out
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		f"sha256:{KEY64}",
+		f"checksum={KEY64}",
+		f"checksums: {KEY64}",
+		f"{KEY64}  release.tar.gz",
+		f"{KEY64} *release.tar.gz",
+		f"image_digest: sha256:{KEY64}",
+		f"docker pull registry.example.org/app@sha256:{KEY64}",
+		f"api_key = x\nchecksum={KEY64}",  # a different line
+		f"digest-{KEY64}",
+		f"sha512sum: {KEY64 + KEY64}",
+	],
+)
+def test_sec9_real_checksums_survive(text):
+	assert redact_text(text)[0] == text
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		f"ntfy.topic: {TOPIC}",
+		f"ntfy.topic={TOPIC}",
+		f"app.ntfy.topic: '{TOPIC}'",
+		f'"ntfy.topic": "{TOPIC}"',
+		f"  ntfy.topics: {TOPIC},b-{TOPIC}",
+	],
+)
+def test_sec9_the_dotted_ntfy_topic_form_is_redacted(text):
+	out, counts = redact_text(text)
+	assert counts["ntfy-topic"] == 1 and TOPIC not in out, out
+
+
+def test_sec9_dotted_topic_lookalikes_and_json_field():
+	assert redact_text("ntfy.topic: docs")[0] == "ntfy.topic: docs"
+	assert redact_text("see ntfy.topic for details")[0] == "see ntfy.topic for details"
+	out, _ = redact_json({"ntfy.topic": TOPIC})
+	assert out == {"ntfy.topic": "[REDACTED:ntfy-topic]"}
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"0x" * 20000,
+		("0x" + "ab12" * 16 + "-") * 14000,
+		"0x" + "ab12" * 20000,
+		"api_key_" * 20000,
+		"api_key sha256:" * 20000,
+		"tok_" * 20000,
+		"digest_" * 20000,
+		"sha256:" * 20000,
+		("a" * 80 + "_") * 10000,
+		("a" * 80 + "_" + "ab12" * 16 + " ") * 5000,
+		"api_key_digest_" + "ab12" * 20000,
+		"api_key sha256:" + "ab12" * 20000 + "g",
+		"ntfy." * 20000 + "topic",
+		"ntfy.topic" * 20000,
+		"a." * 20000 + "ntfy.topic=",
+	],
+)
+def test_sec9_the_new_shapes_are_linear(text):
+	linear_in_a_subprocess(text)

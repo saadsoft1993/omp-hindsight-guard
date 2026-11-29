@@ -225,6 +225,25 @@ def test_json_ntfy_topic_fields_never_reach_upstream(stack):
 		assert topic not in sent and "[REDACTED:ntfy-topic]" in sent, body
 
 
+def test_0x_keys_spoofed_labels_and_dotted_topics_never_reach_upstream(stack):
+	base, _ = stack
+	key = "c3d4" * 16
+	topic = "alerts-" + "q7zk" * 3
+	for n, (text, secret) in enumerate(
+		[
+			(f"0x{key}", key),
+			(f"api_key sha256:{key}", key),
+			(f"tok_sha256_{key}", key),
+			(f"ntfy.topic: {topic}", topic),
+		]
+	):
+		body = {"items": [{"content": f"note {text}", "document_id": f"session-s9-{n}"}]}
+		status, _ = call(f"{base}/v1/default/banks/alpha/memories", "POST", A_KEY, body)
+		assert status == 200, text
+		sent = FakeHindsight.seen[-1][3].decode()
+		assert secret not in sent and "[REDACTED:" in sent, text
+
+
 def test_integrity_hashes_do_not_quarantine_a_body(stack):
 	base, _ = stack
 	text = '"integrity": "sha512-' + base64.b64encode(hashlib.sha512(b"x").digest()).decode() + '"'

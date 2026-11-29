@@ -210,18 +210,25 @@ def _jwt_segment(_m, value):
 	return not _public_jwt_header(value)
 
 
+def _hex_named(name):
+	"""A name that says the hex beside it is a key: a secret segment, `api`, or the short form `tok`."""
+	parts = [p.lower() for p in re.split(r"[_.\-]+", _CAMEL.sub("_", name)) if p]
+	return _secret_name(name) or any(p in ("api", "tok") for p in parts)
+
+
 def _hex_secret(m, value):
 	# A 64-hex run with a name that says secret (or api) beside it is a key, even when a digest word is near too.
-	name = m.group("name")
-	parts = [p.lower() for p in re.split(r"[_.\-]+", _CAMEL.sub("_", name)) if p]
-	named = _secret_name(name) or "api" in parts
-	return named and _has_digit(value) and any(c.isalpha() for c in value)
+	return _hex_named(m.group("name")) and _has_digit(value) and any(c.isalpha() for c in value)
 
 
 # A 64-hex run is a checksum when something says so: `sha256:`/`sha256=`/`@sha256:`, `digest`, `checksum`, or the
 # `sha256sum` output form `<hex>  <file>` (two spaces, or a space and `*` for binary mode). Anything else is
 # treated as a 256-bit key: a key and a digest look the same, so an unlabelled run is redacted.
-_HEX_LABEL = re.compile(r"(?i)(?:sha-?(?:256|384|512)(?:sum)?|digest|checksums?)[\\\"' \t:=@_\-]{0,8}\Z")
+_HEX_LABEL = re.compile(
+	r"(?i)(?:sha-?(?:256|384|512)(?:sum)?|digest|checksums?)[\\\"' \t:=@_\-]{0,8}(?:0x)?\Z"
+)
+# The word just before a digest label, on the same line: `api_key sha256:<hex>` is a key with a label stuck on it.
+_NAME_BEFORE_LABEL = re.compile(r"([A-Za-z0-9_.\-]{1,40})[\\\"' \t:=@_\-]*\Z")
 _SUM_LINE_AFTER = re.compile(r"(?: {2}| \*)\S")
 
 
@@ -229,8 +236,11 @@ def _hex_unlabelled(m, value):
 	if not (_has_digit(value) and any(c.isalpha() for c in value)):
 		return False
 	before = m.string[max(0, m.start("val") - 40) : m.start("val")]
-	if _HEX_LABEL.search(before):
-		return False
+	label = _HEX_LABEL.search(before)
+	if label:
+		# A secret-looking name in front of the label makes the label a disguise, not a statement about the value.
+		name = _NAME_BEFORE_LABEL.search(before[: label.start()])
+		return bool(name and _hex_named(name.group(1)))
 	line_start = m.string.rfind("\n", 0, m.start("val")) + 1
 	at_line_start = not m.string[line_start : m.start("val")].strip(" \t")
 	return not (at_line_start and _SUM_LINE_AFTER.match(m.string, m.end("val")))
@@ -439,7 +449,7 @@ _TOKEN_RULES: list[Rule] = [
 		"hex-secret",
 		re.compile(
 			r"(?<![A-Za-z0-9_.\-])(?P<name>[A-Za-z_][A-Za-z0-9_.\-]{0,80})(?:[\\\"']{0,3}[ \t]{0,8}[:=][ \t]{0,8}"
-			r"|[ \t]{1,8}(?:is[ \t]{1,8})?)[\\\"']{0,3}(?P<val>[0-9A-Fa-f]{64,})(?![A-Za-z0-9])"
+			r"|_|[ \t]{1,8}(?:is[ \t]{1,8})?)[\\\"']{0,3}(?:0[xX])?(?P<val>[0-9A-Fa-f]{64,})(?![A-Za-z0-9])"
 		),
 		_hex_secret,
 	),
@@ -448,7 +458,7 @@ _TOKEN_RULES: list[Rule] = [
 	# a checksum (see _hex_unlabelled).
 	(
 		"hex-secret",
-		re.compile(r"(?<![A-Za-z0-9])(?P<val>[0-9A-Fa-f]{64,})(?![A-Za-z0-9])"),
+		re.compile(r"(?<![A-Za-z0-9])(?:0[xX])?(?P<val>[0-9A-Fa-f]{64,})(?![A-Za-z0-9])"),
 		_hex_unlabelled,
 	),
 	# AWS secret access keys have no shape of their own: only the name beside a 40-character value gives them away.
@@ -496,7 +506,7 @@ _TOKEN_RULES: list[Rule] = [
 	(
 		"ntfy-topic",
 		re.compile(
-			r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_]{0,40}ntfy[_\-]?topics?[\\\"']{0,3}[ \t]{0,8}[:=][ \t]{0,8}[\\\"']{0,3}"
+			r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_]{0,40}ntfy[_.\-]?topics?[\\\"']{0,3}[ \t]{0,8}[:=][ \t]{0,8}[\\\"']{0,3}"
 			r"(?P<val>" + _NTFY_TOPIC_RE + r")(?![A-Za-z0-9_\-])"
 		),
 		_ntfy_topic,
@@ -794,7 +804,7 @@ def _share_link(prefixes: tuple[str, ...]):
 # Field names that hold an ntfy topic (the name set of the `NTFY_TOPIC=` text rule): ntfy_topic, NTFY_TOPIC, ntfyTopic,
 # ntfy-topics, MY_NTFY_TOPIC. In a JSON body the key and the value are separate strings, so the text rule cannot see
 # the pair; the value of such a field is redacted here, at any depth.
-_NTFY_KEY = re.compile(r"(?i)[A-Za-z0-9_]{0,40}ntfy[_\-]?topics?")
+_NTFY_KEY = re.compile(r"(?i)[A-Za-z0-9_.]{0,40}ntfy[_.\-]?topics?")
 _NTFY_VALUE = re.compile(r"(?P<pre>[\\\"']{0,3})(?P<val>" + _NTFY_TOPIC_RE + r")(?![A-Za-z0-9_\-])")
 
 
