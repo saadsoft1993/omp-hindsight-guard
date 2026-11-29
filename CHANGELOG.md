@@ -8,8 +8,8 @@ may change configuration or behaviour, and the change is listed here.
 - Redaction: new rules for ClickUp tokens (`pk_<digits>_<token>`), single-segment `eyJ...` tokens (only the standard
   header is public and kept: a registered `alg`, plus optional `typ` and `cty` of at most 24 plain label characters,
   in at most 64 decoded bytes; any other key, a nested value, an unknown algorithm or a credential-shaped label is
-  redacted), 64-hex secrets (only beside a key, token, secret, password
-  or api name; `sha256:` digests, checksums and git SHAs are left alone), AWS secret access keys named
+  redacted), 64-hex secrets (a bare run is redacted unless labelled as a
+  checksum, see the next item; git SHAs are left alone), AWS secret access keys named
   `aws_secret_access_key` / `SecretAccessKey`, and ntfy topics in URLs, with or without a scheme, any length and
   comma lists (the topics are replaced, the host kept). `ws://` and `wss://` URLs are covered, and so is the
   command line (`ntfy publish|pub|subscribe|sub [flags] <topic>`, flags and their values skipped; the topic may be
@@ -105,7 +105,7 @@ First version of the toolkit.
   the outbox check treats any group or other permission bit as a failure and escapes AppleScript text.
 - Importer: `importance` is redacted and scanned; `--send` refuses an overlay whose `bankId` is another bank; a
   working directory containing a NUL byte routes to nothing.
-- Repository: the test and publication-check steps are written out in CONTRIBUTING.md; a CI workflow (pinned actions, read-only permissions, gitleaks download checksum verified) is prepared but not enabled yet.
+- Repository: the test and publication-check steps are written out in CONTRIBUTING.md; a CI workflow (`.github/workflows/ci.yml`: pinned actions, read-only permissions, gitleaks download checksum verified) is included; it has not yet run on GitHub.
 
 ### Changes from the second independent review (still 0.1.0)
 

@@ -805,14 +805,16 @@ def _share_link(prefixes: tuple[str, ...]):
 # ntfy-topics, MY_NTFY_TOPIC. In a JSON body the key and the value are separate strings, so the text rule cannot see
 # the pair; the value of such a field is redacted here, at any depth.
 _NTFY_KEY = re.compile(r"(?i)[A-Za-z0-9_.]{0,40}ntfy[_.\-]?topics?")
-_NTFY_VALUE = re.compile(r"(?P<pre>[\\\"']{0,3})(?P<val>" + _NTFY_TOPIC_RE + r")(?![A-Za-z0-9_\-])")
+_NTFY_FIELD_VALUE = re.compile(r"(?P<pre>[\\\"']{0,3})(?P<val>" + _NTFY_TOPIC_RE + r")(?![A-Za-z0-9_\-])")
 
 
 def _ntfy_field_value(text):
-	"""(prefix, topic, rest) when a string starts with an ntfy topic (optionally quoted), else None."""
-	m = _NTFY_VALUE.match(text)
+	"""(prefix, topic, rest) when a string starts with an ntfy topic (optionally quoted, after any whitespace), else
+	None. The whitespace is part of the prefix and is kept."""
+	lead = len(text) - len(text.lstrip())
+	m = _NTFY_FIELD_VALUE.match(text, lead)
 	if m and _ntfy_topic(m, m.group("val")):
-		return m.group("pre"), m.group("val"), text[m.end() :]
+		return text[:lead] + m.group("pre"), m.group("val"), text[m.end() :]
 	return None
 
 

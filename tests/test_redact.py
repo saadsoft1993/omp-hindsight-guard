@@ -1189,3 +1189,21 @@ def test_sec9_dotted_topic_lookalikes_and_json_field():
 )
 def test_sec9_the_new_shapes_are_linear(text):
 	linear_in_a_subprocess(text)
+
+
+@pytest.mark.parametrize("pad", [" ", "  ", "\t", "\n", ' "', " '"])
+def test_sec10_a_topic_field_value_with_leading_whitespace_is_redacted(pad):
+	body = {
+		"ntfy_topic": pad + TOPIC,
+		"items": [{"content": "x", "metadata": {"NTFY_TOPIC": pad + TOPIC + " "}}],
+	}
+	assert residual_json(body) != []
+	out, counts = redact_json(body)
+	assert TOPIC not in str(out) and counts["ntfy-topic"] == 2
+	assert residual_json(out) == []
+	assert out["ntfy_topic"] == pad + "[REDACTED:ntfy-topic]"
+
+
+def test_sec10_whitespace_only_or_reserved_topic_values_stay():
+	body = {"ntfy_topic": "  ", "NTFY_TOPIC": " docs"}
+	assert redact_json(body)[0] == body and residual_json(body) == []

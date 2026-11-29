@@ -219,7 +219,9 @@ launches unchanged. The tests run the helper through zsh, bash 5, bash 3.2 (macO
 
 1. **Redaction is incomplete** (SECURITY.md). Anything that gets through is stored and recalled.
    Known limit in the ntfy rules: a topic after 65 or more ntfy flags is not redacted; the cap keeps the scan
-   linear.
+   linear. Two more known limits, for the next patch release: a digest label separated from a secret-looking name by
+   other punctuation (`api_key (sha256): <hex>`, `api_key/sha256:<hex>`) still reads as a checksum, and a topic under
+   nested keys (`{"ntfy": {"topic": "x"}}`, a `client.yml` `subscribe: - topic: x`) is not recognised as a topic field.
 2. **A holder of a bank key has that bank.** It can read everything in it (reads are not redacted), write to it
    (writes are), create and refresh mental models, and run `reflect`, which makes the server call its language
    model. The proxy has no rate limit and no per-key quota; a valid key can make many requests. The server uses a
