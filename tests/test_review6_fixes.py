@@ -36,6 +36,18 @@ def grant(path, what):
 		subprocess.run([SETFACL, "-m", f"u:nobody:{perm}", str(path)], check=True)
 
 
+def refusal(path, secret=False):
+	"""The refusal an ACL on `path` must produce. macOS keeps an ACL out of the mode bits, so the ACL check is what
+	refuses and says so. On Linux a named entry raises the ACL mask, and the mask is what `stat` reports as the group
+	bits: the mode-bit check refuses first and (rightly) says "group or other". What must hold on Linux is that
+	the ACL layer sees the entry too, so that is asserted on the real file, not on any wording."""
+	if DARWIN:
+		return "ACL"
+	problem = trustwalk._acl_linux(str(path), secret)
+	assert problem is not None and "ACL" in problem, "the POSIX ACL entry was not detected"
+	return "group or other"
+
+
 # --- V1: an ACL is as good as a mode bit ---------------------------------------------------------------------------
 
 
@@ -45,7 +57,7 @@ def test_v1_an_acl_that_lets_others_write_banks_json_makes_the_loader_refuse(tmp
 	config = make_setup(cfg_dir, {"alpha": ["~/a"]})
 	assert cfg.load_config(config.path)  # fine as it is
 	grant(config.path, "write")
-	with pytest.raises(cfg.ConfigError, match="ACL"):
+	with pytest.raises(cfg.ConfigError, match=refusal(config.path)):
 		cfg.load_config(config.path)
 
 
@@ -56,7 +68,7 @@ def test_v1_an_acl_that_lets_others_read_a_key_file_is_refused(tmp_path):
 	key.chmod(0o600)
 	assert cfg.read_key(key, "t") == "k" * 40
 	grant(key, "read")
-	with pytest.raises(cfg.ConfigError, match="ACL"):
+	with pytest.raises(cfg.ConfigError, match=refusal(key, secret=True)):
 		cfg.read_key(key, "t")
 
 
@@ -66,7 +78,7 @@ def test_v1_a_directory_with_a_write_acl_is_untrusted_for_every_path_below_it(tm
 	private.mkdir(mode=0o700)
 	(private / "f").write_text("x")
 	grant(private, "write")
-	with pytest.raises(trustwalk.TrustError, match="ACL"):
+	with pytest.raises(trustwalk.TrustError, match=refusal(private)):
 		trustwalk.check_path(private / "f")
 
 
