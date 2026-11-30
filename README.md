@@ -142,8 +142,10 @@ or a lost connection keeps it, so those rows cannot go to another bank. After an
 `omp-hindsight-guard import --reconcile`. That also releases (log line `released`) a send that failed without an
 operation id, so the next run sends it again, but only when it is at least 2 hours old (`--release-after-minutes`),
 the server lists no pending or processing retain operation for the bank, and the stored document still equals the
-content the ledger confirmed earlier. A write the server queued before the reply was lost can in theory land after the
-release; it then replaces the same document id with the same or newer content, and cannot duplicate it. `--drop-unknown` additionally forgets the documents still unconfirmed and
+content the ledger confirmed earlier. A send whose reply was lost but which the server had queued
+can still land after the re-send and overwrite newer content with older content: the stable document id prevents
+duplicates, not stale overwrites. The age and the empty-queue check make that unlikely, not impossible; the next change
+to that source re-sends the newer content. `--drop-unknown` additionally forgets the documents still unconfirmed and
 the `failed` records, and is meant for after you have looked at the server yourself. Only one import runs at a time.
 Memories whose text also appears in another bank are listed as `content-also-in:` lines (against the ledger and the
 rest of the same run): that is a policy of this tool, not an isolation guarantee; read them before `--send`. Rows whose

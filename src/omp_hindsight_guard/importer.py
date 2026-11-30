@@ -1151,9 +1151,10 @@ def reconcile(
 	Residual risk: the old content shows only that the write has not landed yet. A send whose reply was lost (a 502
 	after the server queued it, or a crash before the reservation was saved with `accepted`) may be queued under an
 	id we never saw. The age and the empty queue make a still-pending write unlikely; they cannot rule out one that
-	is parked for later (for example after a long LLM outage). If that write lands after the release, the document
-	is replaced by the same content a second time, or by the newer re-send; it is never duplicated, because the
-	document id is the same. Other facts:
+	is parked for later (for example after a long LLM outage). If that old send is still outstanding it can land
+	AFTER the re-send and overwrite newer content with older content: the stable document id prevents duplicates, not
+	stale overwrites. The 2 hour age and the empty-queue check make this unlikely, not impossible. The next change to
+	that source re-sends the newer content and corrects it. Other facts:
 		* the source-to-bank pins of a released entry are kept in `ledger.sources`, so a later bank change is still
 		a conflict; the content is not marked synced and the confirmed record is untouched;
 		* a quarantined document is never sent; only the reservation is dropped, and the next run's scan decides as for

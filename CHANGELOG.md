@@ -17,10 +17,10 @@ may change configuration or behaviour, and the change is listed here.
   the new content is confirmed as before; one that is absent, unreadable, holds a third version, or has no confirmed
   record stays `unconfirmed`, as does any entry with an operation id. The source-to-bank pins of a released entry are
   kept, so a later bank change is still a ledger conflict; the content is not marked synced. Residual risk: the old
-  content only shows that a write has not landed yet. A write the server queued before the reply was lost may be
-  parked and land after the release (for example after a long LLM outage); it then replaces the same document id, with
-  the same content or the newer re-send, and cannot create a duplicate. The age and the empty queue make that
-  unlikely, not impossible.
+  content only shows that a write has not landed yet. A send the server queued before the reply was lost may be parked
+  (for example after a long LLM outage) and land AFTER the re-send, overwriting newer content with older content: the
+  stable document id prevents duplicates, not stale overwrites. The 2 hour age and the empty-queue check make that
+  unlikely, not impossible; the next change to that source re-sends the newer content and corrects it.
 - Redaction: new rules for ClickUp tokens (`pk_<digits>_<token>`), single-segment `eyJ...` tokens (only the standard
   header is public and kept: a registered `alg`, plus optional `typ` and `cty` of at most 24 plain label characters,
   in at most 64 decoded bytes; any other key, a nested value, an unknown algorithm or a credential-shaped label is
