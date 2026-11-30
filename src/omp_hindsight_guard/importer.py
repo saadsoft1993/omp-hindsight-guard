@@ -1060,12 +1060,24 @@ def document_state(
 	return "different"
 
 
+def _holds_confirmed_content(
+	ledger: Ledger, doc_id: str, bank: str, overlays: dict[str, tuple[str, str]], opener: Any
+) -> bool:
+	"""The ledger confirmed this document in this bank earlier, and the server still holds that content."""
+	confirmed = ledger.documents.get(doc_id)
+	if not confirmed or confirmed.get("bank") != bank or not confirmed.get("sha"):
+		return False
+	return document_state(bank, doc_id, confirmed["sha"], overlays, opener) == "present"
+
+
 def reconcile(
 	ledger: Ledger,
 	overlays: dict[str, tuple[str, str]],
 	opener: Any,
 	out: TextIO,
 	drop_unknown: bool = False,
+	*,
+	release_stale: bool = False,
 ) -> tuple[int, int, int, int]:
 	"""Settle every reserved or accepted document against the server, once.
 
@@ -1076,6 +1088,23 @@ def reconcile(
 	not know reads `unknown`; a reply that carried no operation id has none to ask);
 	- every operation `failed`/`cancelled` (or some failed and the document is absent): moved to `failed`, offered
 	again, to the same bank only, because a failed operation may still have left the document there;
+	- `release_stale` (set by `--reconcile` and by the start of an unattended run, never by the check at the end
+	of a send): an entry that has no operation id, was not accepted by the server (see `on_accept`), and whose
+	document still holds exactly what the ledger had confirmed before is released, with one log line, so the
+	next run sends it again. A send that failed with a 5xx or a network error (a proxy 502 while the server
+	restarts) leaves such an entry, and without this every later run reported `different` until someone ran
+	`--drop-unknown`. The rule, and why it is safe:
+		* proof that nothing was written: the stored document equals the earlier confirmed content (its sha is in
+		`ledger.documents` for the same bank). A document that holds the new content is confirmed instead; one
+		that holds a third version, is absent, unreadable or has no confirmed record here is left for a person;
+		* a send accepted without an id (2xx) is never released: the server may still be processing it, and the
+		old content then proves nothing;
+		* a send made in this very run is not released: it had no time to settle;
+		* a double send is harmless: the document id is the same, so the server replaces the document, and the
+		reservation is written again before the POST;
+		* a quarantined document is never sent: only the reservation is dropped, the confirmed record and the
+		source-to-bank pin stay, and the next run's scan decides as for any other document;
+		* a document deleted on the server reads `absent`, which is not released: re-creating it is a decision.
 	- anything else is reported as `unconfirmed` and stays pending. Nothing becomes synced without the server
 	saying so, and nothing leaves `pending` silently.
 	`drop_unknown` releases the unconfirmed ones and the `failed` records (never an open operation): use it only
@@ -1090,7 +1119,7 @@ def reconcile(
 		state = operation_state(bank, operation, overlays, opener) if bank in overlays else "error"
 		states[(bank, operation)] = state
 		print(f"operation bank={bank} id={operation} -> {state}", file=out)
-	confirmed = failed = unconfirmed = dropped = 0
+	confirmed = failed = unconfirmed = dropped = released = 0
 	for doc_id, entry in list(ledger.pending.items()):
 		bank, operations = entry["bank"], entry.get("operations", [])
 		got = [states[(bank, op)] for op in operations]
@@ -1127,6 +1156,20 @@ def reconcile(
 				)
 			ledger.failed[doc_id] = record_failed
 			failed += 1
+		elif (
+			release_stale
+			and not operations
+			and not entry.get("accepted")
+			and stored == "different"
+			and _holds_confirmed_content(ledger, doc_id, bank, overlays, opener)
+		):
+			ledger.pending.pop(doc_id)
+			released += 1
+			print(
+				f"released bank={bank} id={doc_id} (the send failed without an operation id and the server "
+				"still holds the confirmed content: it will be sent again)",
+				file=out,
+			)
 		elif drop_unknown:
 			ledger.pending.pop(doc_id)
 			dropped += 1
@@ -1140,7 +1183,7 @@ def reconcile(
 	pending = len(ledger.pending)
 	print(
 		f"operations: confirmed={confirmed} failed={failed} unconfirmed={unconfirmed} dropped={dropped} "
-		f"pending={pending - unconfirmed}",
+		f"pending={pending - unconfirmed} released={released}",
 		file=out,
 	)
 	return confirmed, failed, pending, unconfirmed
@@ -1391,7 +1434,9 @@ def _main(
 		found = _load_overlays({e["bank"] for e in ledger.pending.values()}, overlays_path)
 		if found is None:
 			return 2
-		_, failed, _, unconfirmed = reconcile(ledger, found, real_opener, out, args.drop_unknown)
+		_, failed, _, unconfirmed = reconcile(
+			ledger, found, real_opener, out, args.drop_unknown, release_stale=True
+		)
 		save_ledger(ledger_path, ledger)
 		return 1 if failed or unconfirmed else 0
 	banks = config.routes
@@ -1409,7 +1454,9 @@ def _main(
 		found = (
 			_load_overlays({e["bank"] for e in ledger.pending.values()}, overlays_path, strict=False) or {}
 		)
-		_, previous_failed, _, previous_unconfirmed = reconcile(ledger, found, real_opener, out)
+		_, previous_failed, _, previous_unconfirmed = reconcile(
+			ledger, found, real_opener, out, release_stale=True
+		)
 		save_ledger(ledger_path, ledger)
 	rows, empty = collect(root, home, banks, resolver, redact, scan, now)
 	exclude = [*config.importer.exclude_labels, *args.exclude_label]
@@ -1496,6 +1543,10 @@ def _main(
 		if operations:
 			attach_operations(ledger, sent, operations)
 		else:
+			for doc in sent:  # the server took it: `reconcile` must not release it as a failed send
+				entry = ledger.pending.get(doc_id_of(doc))
+				if entry is not None:
+					entry["accepted"] = True
 			print(
 				"reply carried no usable operation id: the batch stays unconfirmed until the server shows it",
 				file=out,

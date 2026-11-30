@@ -139,7 +139,9 @@ confirmed or failed is printed as `unconfirmed` (exit status 1) and stays on rec
 document is never reported imported on a guess, and never sent a second time while it is unresolved
 (`held_unresolved=`). Only a refusal the server makes before storing anything (HTTP 4xx) forgets a destination; a 5xx
 or a lost connection keeps it, so those rows cannot go to another bank. After an interrupted send, run
-`omp-hindsight-guard import --reconcile`; `--drop-unknown` additionally forgets the documents still unconfirmed and
+`omp-hindsight-guard import --reconcile`, which also releases (log line `released`) a failed send that left no
+operation id when the server still holds the document's earlier confirmed content, so the next run sends it again;
+`--drop-unknown` additionally forgets the documents still unconfirmed and
 the `failed` records, and is meant for after you have looked at the server yourself. Only one import runs at a time.
 Memories whose text also appears in another bank are listed as `content-also-in:` lines (against the ledger and the
 rest of the same run): that is a policy of this tool, not an isolation guarantee; read them before `--send`. Rows whose

@@ -5,6 +5,17 @@ may change configuration or behaviour, and the change is listed here.
 
 ## Unreleased
 
+- Import: `import --reconcile` and the start of an unattended run now release a reservation that a failed send left
+  behind, so the next run sends it again; before, such an entry was reported `different` on every run until someone
+  ran `--reconcile --drop-unknown` (a proxy 502 while the server restarts is enough to cause it). One log line,
+  `released bank=... id=...`, names each one, and the summary line gains `released=N`. The rule is narrow: the entry
+  has no operation id, the server did not accept the send with a 2xx (such an entry now carries `accepted: true`),
+  the ledger confirmed this document in the same bank earlier, and the stored document still equals that earlier
+  content, which proves the send wrote nothing. A document that took the new content is confirmed as before. One that
+  is absent (never stored, or deleted on the server), unreadable, holds a third version, or has no confirmed record
+  stays `unconfirmed` for a person to decide. A send made in the same run is not released. A second send of a
+  released document replaces the same document id, so it cannot create a duplicate; a document that is quarantined on
+  the next run is simply not sent, and the confirmed record is kept. Entries with an operation id behave as before.
 - Redaction: new rules for ClickUp tokens (`pk_<digits>_<token>`), single-segment `eyJ...` tokens (only the standard
   header is public and kept: a registered `alg`, plus optional `typ` and `cty` of at most 24 plain label characters,
   in at most 64 decoded bytes; any other key, a nested value, an unknown algorithm or a credential-shaped label is
