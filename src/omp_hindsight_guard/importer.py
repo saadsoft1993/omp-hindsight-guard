@@ -114,6 +114,9 @@ EXIT_RESIDUAL = 4
 EXIT_CONFIRM = 5
 EXIT_BUSY = 6
 EXIT_QUARANTINE = 7
+# How old a failed send must be before `reconcile` may release it for a new send.
+DEFAULT_RELEASE_AFTER_MINUTES = 120.0
+
 # Statuses of GET /v1/default/banks/{bank}/operations/{id} (hindsight-api 1.2.0, OperationStatusResponse). Only
 # `completed` is success; `failed` and `cancelled` mean the operation did not finish (the document may still have
 # been created); `pending` and `processing` are open; `not_found` is a completed operation the server has pruned
@@ -586,6 +589,10 @@ def ledger_lock(path: Path):
 		os.close(fd)
 
 
+def _epoch(now: dt.datetime | None = None) -> float:
+	return (now or dt.datetime.now(dt.timezone.utc)).timestamp()
+
+
 def doc_id_of(doc: Doc) -> str:
 	return doc.document_id or default_document_id(doc.row)
 
@@ -620,10 +627,11 @@ def record(ledger: Ledger, docs: Iterable[Doc]) -> None:
 		_commit(ledger, doc_id_of(doc), doc.row.bank or "", doc.sha, sources)
 
 
-def reserve(ledger: Ledger, docs: Iterable[Doc]) -> None:
+def reserve(ledger: Ledger, docs: Iterable[Doc], sent_at: float | None = None) -> None:
 	"""Write the destination down BEFORE sending: a crash after the server accepted a batch must not leave a run
 	that could send the same rows somewhere else. A document that is still unresolved is never reserved again:
-	that would overwrite the evidence of the first attempt (the caller filters them out with `unresolved`)."""
+	that would overwrite the evidence of the first attempt (the caller filters them out with `unresolved`).
+	`sent_at` (epoch seconds) is recorded in the entry: reconcile releases a failed send only after it has aged."""
 	for doc in docs:
 		doc_id = doc_id_of(doc)
 		if doc_id in ledger.pending:
@@ -640,6 +648,8 @@ def reserve(ledger: Ledger, docs: Iterable[Doc]) -> None:
 			"sources": sources,
 			"operations": [],
 		}
+		if sent_at is not None:
+			ledger.pending[doc_id]["sent_at"] = sent_at
 
 
 def unresolved(docs: Iterable[Doc], ledger: Ledger) -> tuple[list[Doc], list[Doc]]:
@@ -1060,14 +1070,51 @@ def document_state(
 	return "different"
 
 
-def _holds_confirmed_content(
-	ledger: Ledger, doc_id: str, bank: str, overlays: dict[str, tuple[str, str]], opener: Any
+def _retain_in_flight(bank: str, overlays: dict[str, tuple[str, str]], opener: Any) -> bool:
+	"""True when the bank has a `pending` or `processing` retain operation, or the server cannot say
+	(`GET .../operations?status=...&type=retain`: `total` counts the matches)."""
+	url, token = overlays[bank]
+	for status in ("pending", "processing"):
+		try:
+			data = _get_json(
+				f"{url}/v1/default/banks/{bank}/operations?status={status}&type=retain&limit=1", token, opener
+			)
+		except (urllib.error.URLError, OSError, ValueError):  # HTTPError is a URLError
+			return True
+		total = data.get("total") if isinstance(data, dict) else None
+		if isinstance(total, bool) or not isinstance(total, int) or total != 0:
+			return True
+	return False
+
+
+def _may_release(
+	ledger: Ledger,
+	entry: dict[str, Any],
+	doc_id: str,
+	bank: str,
+	release_after: float,
+	now: float | None,
+	overlays: dict[str, tuple[str, str]],
+	opener: Any,
+	busy: dict[str, bool],
 ) -> bool:
-	"""The ledger confirmed this document in this bank earlier, and the server still holds that content."""
+	"""The conditions of `reconcile`'s release rule that are not about the stored document's current state, cheapest
+	first. `busy` caches the operation listing per bank for one pass."""
+	if entry.get("accepted") or bank not in overlays:
+		return False
+	sent_at = entry.get("sent_at")
+	if isinstance(sent_at, bool) or not isinstance(sent_at, int | float):
+		return False  # written by an older version: its age is unknown
+	if now is None or now - sent_at < release_after:
+		return False
 	confirmed = ledger.documents.get(doc_id)
 	if not confirmed or confirmed.get("bank") != bank or not confirmed.get("sha"):
 		return False
-	return document_state(bank, doc_id, confirmed["sha"], overlays, opener) == "present"
+	if document_state(bank, doc_id, confirmed["sha"], overlays, opener) != "present":
+		return False
+	if bank not in busy:
+		busy[bank] = _retain_in_flight(bank, overlays, opener)
+	return not busy[bank]
 
 
 def reconcile(
@@ -1077,7 +1124,8 @@ def reconcile(
 	out: TextIO,
 	drop_unknown: bool = False,
 	*,
-	release_stale: bool = False,
+	release_after: float | None = None,
+	now: float | None = None,
 ) -> tuple[int, int, int, int]:
 	"""Settle every reserved or accepted document against the server, once.
 
@@ -1088,23 +1136,30 @@ def reconcile(
 	not know reads `unknown`; a reply that carried no operation id has none to ask);
 	- every operation `failed`/`cancelled` (or some failed and the document is absent): moved to `failed`, offered
 	again, to the same bank only, because a failed operation may still have left the document there;
-	- `release_stale` (set by `--reconcile` and by the start of an unattended run, never by the check at the end
-	of a send): an entry that has no operation id, was not accepted by the server (see `on_accept`), and whose
-	document still holds exactly what the ledger had confirmed before is released, with one log line, so the
-	next run sends it again. A send that failed with a 5xx or a network error (a proxy 502 while the server
-	restarts) leaves such an entry, and without this every later run reported `different` until someone ran
-	`--drop-unknown`. The rule, and why it is safe:
-		* proof that nothing was written: the stored document equals the earlier confirmed content (its sha is in
-		`ledger.documents` for the same bank). A document that holds the new content is confirmed instead; one
-		that holds a third version, is absent, unreadable or has no confirmed record here is left for a person;
-		* a send accepted without an id (2xx) is never released: the server may still be processing it, and the
-		old content then proves nothing;
-		* a send made in this very run is not released: it had no time to settle;
-		* a double send is harmless: the document id is the same, so the server replaces the document, and the
-		reservation is written again before the POST;
-		* a quarantined document is never sent: only the reservation is dropped, the confirmed record and the
-		source-to-bank pin stay, and the next run's scan decides as for any other document;
-		* a document deleted on the server reads `absent`, which is not released: re-creating it is a decision.
+	- `release_after` (seconds; set by `--reconcile` and by the start of an unattended run, never by the check at the
+	end of a send): a pending entry that has no operation id is released, with one log line, so the next run sends the
+	document again. A send that failed with a 5xx or a network error (a proxy 502 while the server restarts) leaves such
+	an entry, and without this every later run reported `different` until someone ran `--drop-unknown`. Every one of
+	these must hold:
+		* the stored document is not the new content but equals the content the ledger confirmed earlier for this
+		document in the same bank;
+		* the entry records the time of the send attempt (`sent_at`) and it is at least `release_after` old (default 2
+		hours, `--release-after-minutes`). An entry without `sent_at` (written by an older version) is never released;
+		* the server lists no `pending` or `processing` retain operation for the bank (`GET .../operations?status=...
+		&type=retain`); a failed or unreadable listing counts as busy;
+		* the server did not answer the send with a 2xx (`accepted`, set when a 2xx reply had no usable id).
+	Residual risk: the old content shows only that the write has not landed yet. A send whose reply was lost (a 502
+	after the server queued it, or a crash before the reservation was saved with `accepted`) may be queued under an
+	id we never saw. The age and the empty queue make a still-pending write unlikely; they cannot rule out one that
+	is parked for later (for example after a long LLM outage). If that write lands after the release, the document
+	is replaced by the same content a second time, or by the newer re-send; it is never duplicated, because the
+	document id is the same. Other facts:
+		* the source-to-bank pins of a released entry are kept in `ledger.sources`, so a later bank change is still
+		a conflict; the content is not marked synced and the confirmed record is untouched;
+		* a quarantined document is never sent; only the reservation is dropped, and the next run's scan decides as for
+		any other document;
+		* a document absent on the server (never stored, or deleted) is not released: re-creating it is a decision;
+		* a document that took the new content is confirmed as before; one holding a third version stays unconfirmed.
 	- anything else is reported as `unconfirmed` and stays pending. Nothing becomes synced without the server
 	saying so, and nothing leaves `pending` silently.
 	`drop_unknown` releases the unconfirmed ones and the `failed` records (never an open operation): use it only
@@ -1120,6 +1175,7 @@ def reconcile(
 		states[(bank, operation)] = state
 		print(f"operation bank={bank} id={operation} -> {state}", file=out)
 	confirmed = failed = unconfirmed = dropped = released = 0
+	busy: dict[str, bool] = {}
 	for doc_id, entry in list(ledger.pending.items()):
 		bank, operations = entry["bank"], entry.get("operations", [])
 		got = [states[(bank, op)] for op in operations]
@@ -1157,17 +1213,18 @@ def reconcile(
 			ledger.failed[doc_id] = record_failed
 			failed += 1
 		elif (
-			release_stale
+			release_after is not None
 			and not operations
-			and not entry.get("accepted")
 			and stored == "different"
-			and _holds_confirmed_content(ledger, doc_id, bank, overlays, opener)
+			and _may_release(ledger, entry, doc_id, bank, release_after, now, overlays, opener, busy)
 		):
 			ledger.pending.pop(doc_id)
+			for source in entry.get("sources", []):  # pins only: the content is not marked synced
+				ledger.sources.setdefault(source, bank)
 			released += 1
 			print(
-				f"released bank={bank} id={doc_id} (the send failed without an operation id and the server "
-				"still holds the confirmed content: it will be sent again)",
+				f"released bank={bank} id={doc_id} (the send failed without an operation id, the server still "
+				"holds the confirmed content and has no retain operation open: it will be sent again)",
 				file=out,
 			)
 		elif drop_unknown:
@@ -1335,6 +1392,14 @@ def _main(
 		"never returned, unconfirmed documents (pruned, unknown or unreadable) and the failed records, so those rows "
 		"may then go to another bank. Never an operation still pending/processing. Check the server first",
 	)
+	parser.add_argument(
+		"--release-after-minutes",
+		type=float,
+		default=DEFAULT_RELEASE_AFTER_MINUTES,
+		metavar="N",
+		help="with --reconcile or --unattended: a send that failed without an operation id is released for a new "
+		f"send only when it is at least N minutes old (default {DEFAULT_RELEASE_AFTER_MINUTES:g})",
+	)
 	parser.add_argument("--overlay-dir", type=Path, help="default: the tool's overlay directory")
 	parser.add_argument("--state-dir", type=Path, help="holds the ledger and the redacted exports")
 	parser.add_argument(
@@ -1383,6 +1448,9 @@ def _main(
 		parser.error("--reconcile takes no --send or --write-redacted")
 	if args.drop_unknown and not args.reconcile:
 		parser.error("--drop-unknown needs --reconcile")
+	if not args.release_after_minutes >= 0:
+		parser.error("--release-after-minutes must be 0 or more")
+	release_after = args.release_after_minutes * 60
 	out = out or sys.stdout
 	env = os.environ if env is None else env
 	home = home or Path.home()
@@ -1435,7 +1503,7 @@ def _main(
 		if found is None:
 			return 2
 		_, failed, _, unconfirmed = reconcile(
-			ledger, found, real_opener, out, args.drop_unknown, release_stale=True
+			ledger, found, real_opener, out, args.drop_unknown, release_after=release_after, now=_epoch(now)
 		)
 		save_ledger(ledger_path, ledger)
 		return 1 if failed or unconfirmed else 0
@@ -1455,7 +1523,7 @@ def _main(
 			_load_overlays({e["bank"] for e in ledger.pending.values()}, overlays_path, strict=False) or {}
 		)
 		_, previous_failed, _, previous_unconfirmed = reconcile(
-			ledger, found, real_opener, out, release_stale=True
+			ledger, found, real_opener, out, release_after=release_after, now=_epoch(now)
 		)
 		save_ledger(ledger_path, ledger)
 	rows, empty = collect(root, home, banks, resolver, redact, scan, now)
@@ -1533,7 +1601,7 @@ def _main(
 		save_ledger(ledger_path, ledger)
 
 	def on_reserve(sent: list[Doc]) -> None:
-		reserve(ledger, sent)
+		reserve(ledger, sent, _epoch(now))
 		persist()
 
 	def on_accept(sent: list[Doc], operations: list[str]) -> None:

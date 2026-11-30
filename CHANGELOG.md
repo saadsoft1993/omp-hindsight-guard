@@ -8,14 +8,19 @@ may change configuration or behaviour, and the change is listed here.
 - Import: `import --reconcile` and the start of an unattended run now release a reservation that a failed send left
   behind, so the next run sends it again; before, such an entry was reported `different` on every run until someone
   ran `--reconcile --drop-unknown` (a proxy 502 while the server restarts is enough to cause it). One log line,
-  `released bank=... id=...`, names each one, and the summary line gains `released=N`. The rule is narrow: the entry
-  has no operation id, the server did not accept the send with a 2xx (such an entry now carries `accepted: true`),
-  the ledger confirmed this document in the same bank earlier, and the stored document still equals that earlier
-  content, which proves the send wrote nothing. A document that took the new content is confirmed as before. One that
-  is absent (never stored, or deleted on the server), unreadable, holds a third version, or has no confirmed record
-  stays `unconfirmed` for a person to decide. A send made in the same run is not released. A second send of a
-  released document replaces the same document id, so it cannot create a duplicate; a document that is quarantined on
-  the next run is simply not sent, and the confirmed record is kept. Entries with an operation id behave as before.
+  `released bank=... id=...`, names each one, and the summary line gains `released=N`. All of these must hold: the entry
+  has no operation id and was not answered with a 2xx (such an entry carries `accepted: true`); it records the time of
+  the send (`sent_at`) and is at least `--release-after-minutes` old (default 120); the server lists no `pending` or
+  `processing` retain operation for the bank (`GET .../operations?status=...&type=retain`; a failed or unreadable
+  listing counts as busy); and the stored document equals the content the ledger confirmed earlier for that document
+  in the same bank. Entries written by an older version have no `sent_at` and are never released. A document that took
+  the new content is confirmed as before; one that is absent, unreadable, holds a third version, or has no confirmed
+  record stays `unconfirmed`, as does any entry with an operation id. The source-to-bank pins of a released entry are
+  kept, so a later bank change is still a ledger conflict; the content is not marked synced. Residual risk: the old
+  content only shows that a write has not landed yet. A write the server queued before the reply was lost may be
+  parked and land after the release (for example after a long LLM outage); it then replaces the same document id, with
+  the same content or the newer re-send, and cannot create a duplicate. The age and the empty queue make that
+  unlikely, not impossible.
 - Redaction: new rules for ClickUp tokens (`pk_<digits>_<token>`), single-segment `eyJ...` tokens (only the standard
   header is public and kept: a registered `alg`, plus optional `typ` and `cty` of at most 24 plain label characters,
   in at most 64 decoded bytes; any other key, a nested value, an unknown algorithm or a credential-shaped label is
